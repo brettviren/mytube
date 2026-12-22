@@ -144,17 +144,31 @@ def run_on(host: str | None, argv: list[str], **kw) -> subprocess.CompletedProce
     return subprocess.run(argv, **kw)
 
 
+_DIR_PROBE = (
+    'd=$1; '
+    'if [ ! -e "$d" ]; then echo missing; '
+    'elif [ ! -d "$d" ]; then echo "not a directory"; '
+    'elif [ ! -w "$d" ]; then echo "not writable by $(id -un)" '
+    '"(owner $(stat -c "%U:%G mode %a" "$d"); groups $(id -nG))"; '
+    'else echo ok; fi'
+)
+
+
 def check_dir(dest: Dest, timeout: int = 20) -> tuple[bool, str]:
-    """Check that dest exists and is writable."""
-    test = ["sh", "-c", 'test -d "$1" && test -w "$1"', "sh", dest.path]
+    """Check that dest is a writable directory, over ssh if remote.
+
+    Returns (ok, detail) where detail says what is wrong.
+    """
+    argv = ["sh", "-c", _DIR_PROBE, "sh", dest.path]
+    via = f" (via ssh {dest.host})" if dest.host else ""
     try:
-        res = run_on(dest.host, test, capture_output=True, text=True, timeout=timeout)
+        res = run_on(dest.host, argv, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        return False, "timeout"
+        return False, "timeout" + via
     except OSError as err:
         return False, str(err)
-    if res.returncode == 0:
-        return True, "ok"
     if res.returncode == 255 and dest.host:
-        return False, "ssh failed: " + res.stderr.strip()
-    return False, "missing or not writable"
+        return False, f"ssh {dest.host} failed: {res.stderr.strip()}"
+    out = res.stdout.strip().splitlines()
+    status = out[-1] if out else (res.stderr.strip() or f"probe exited {res.returncode}")
+    return status == "ok", status + via

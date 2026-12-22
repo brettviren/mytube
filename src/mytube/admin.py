@@ -104,6 +104,8 @@ def check_libraries(config: Config) -> list[Check]:
             out.append(Check(f"library {name}", False, err.args[0]))
             continue
         ok, msg = check_dir(dest)
+        if not ok and lib.get("group") and msg.startswith("not writable"):
+            msg += f"; see `mytube admin setup-library {name}`"
         out.append(Check(f"library {name}", ok, f"{lib.get('type', '?')} {dest}: {msg}"))
         if ok and lib.get("group"):
             out += check_sharing(dest, lib["group"])

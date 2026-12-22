@@ -30,6 +30,7 @@ class State:
     config_path: str | None = None
     dry_run: bool = False
     yes: bool = False
+    host: str | None = None
     _config: Config | None = None
 
     @property
@@ -62,11 +63,12 @@ def items_from(args) -> list:
         raise click.BadParameter(f"no such file: {err}", param_hint="FILES") from None
 
 
-def maybe_remote(host: str | None) -> None:
-    """If host is another machine, re-run this command line there and exit."""
+def maybe_remote() -> None:
+    """If --on names another machine, re-run this command line there and exit."""
+    st = state()
+    host = st.host
     if not host or is_local_host(host):
         return
-    st = state()
     argv = remote.strip_option(st.argv, ("--on",))
     cmd = remote.ssh_argv(host, argv, st.config["remote"].get("command", "mytube"),
                           tty=sys.stdin.isatty())
@@ -76,14 +78,36 @@ def maybe_remote(host: str | None) -> None:
 
 # --- shared options -------------------------------------------------------
 
-def dry_run_option(f):
-    return click.option("-n", "--dry-run", is_flag=True,
-                        help="Show what would be done without doing it.")(f)
+def _set_state(name: str):
+    def callback(cctx, param, value):
+        if value:
+            st = cctx.ensure_object(State)
+            setattr(st, name, value)
+            if name == "config_path":
+                st._config = None  # reload if a group already read the config
+    return callback
 
 
-def on_option(f):
-    return click.option("--on", "host", metavar="HOST",
-                        help="Run this command on HOST via ssh (paths are remote).")(f)
+def global_options(f):
+    """Options accepted by mytube, every group and every command.
+
+    They may be given anywhere: ``mytube -n do --on h transfer F`` and
+    ``mytube do transfer F -n --on h`` mean the same.
+    """
+    for opt in reversed([
+        click.option("-c", "--config", type=click.Path(dir_okay=False), expose_value=False,
+                     callback=_set_state("config_path"), is_eager=True,
+                     help=f"Config file [default: {default_path()}]."),
+        click.option("-n", "--dry-run", is_flag=True, expose_value=False,
+                     callback=_set_state("dry_run"),
+                     help="Show what would be done without doing it."),
+        click.option("-y", "--yes", is_flag=True, expose_value=False, callback=_set_state("yes"),
+                     help="Never prompt; accept suggested values."),
+        click.option("--on", metavar="HOST", expose_value=False, callback=_set_state("host"),
+                     help="Run on HOST via ssh (paths are remote; ignored if HOST is this machine)."),
+    ]):
+        f = opt(f)
+    return f
 
 
 def as_option(f):
@@ -93,8 +117,6 @@ def as_option(f):
 
 def pipeline_options(f):
     for opt in reversed([
-        dry_run_option,
-        on_option,
         click.option("-O", "--option", "options", multiple=True, metavar="STEP.KEY=VALUE",
                      help="Set an option of a pipeline step, e.g. transfer.move=true."),
         click.option("-L", "--library", help="Library to transfer into (see admin libraries)."),
@@ -153,34 +175,31 @@ class AutoGroup(click.Group):
 
 @click.group(cls=AutoGroup, context_settings={**CONTEXT, "ignore_unknown_options": True},
              no_args_is_help=True)
-@click.option("-c", "--config", "config_path", type=click.Path(dir_okay=False),
-              help=f"Config file [default: {default_path()}].")
-@dry_run_option
-@click.option("-y", "--yes", is_flag=True, help="Never prompt; accept suggested values.")
+@global_options
 @click.pass_context
-def cli(cctx, config_path, dry_run, yes):
+def cli(cctx):
     """Get media files into Jellyfin libraries.
 
     Given FILES or URLS without a command, mytube guesses which pipeline
     handles each (youtube, movie, series, video) and runs it.  Use
     --dry-run to see what was guessed.
     """
-    st = cctx.ensure_object(State)
-    st.config_path, st.dry_run, st.yes = config_path, dry_run, yes
+    cctx.ensure_object(State)
 
 
 @cli.command(context_settings=CONTEXT, no_args_is_help=True)
 @as_option
 @pipeline_options
+@global_options
 @click.argument("paths", nargs=-1, required=True, metavar="FILES|URLS...")
-def auto(paths, as_kind, dry_run, host, options, **shortcuts):
+def auto(paths, as_kind, options, **shortcuts):
     """Detect and run the right pipeline(s) for FILES or URLS.
 
     This is the default when mytube is given files without a command.
     """
-    maybe_remote(host)
+    maybe_remote()
     st = state()
-    ctx = st.context(dry_run)
+    ctx = st.context()
     try:
         groups = pipeline_mod.detect(items_from(paths), ctx, as_kind)
     except ValueError as err:
@@ -204,10 +223,11 @@ def _pipeline_command(pipe: pipeline_mod.Pipeline) -> click.Command:
                    help=f"{pipe.help}\n\nSteps: {' -> '.join(pipe.steps)}",
                    short_help=pipe.help)
     @pipeline_options
+    @global_options
     @click.argument("paths", nargs=-1, required=True, metavar="FILES|URLS...")
-    def cmd(paths, dry_run, host, options, **shortcuts):
-        maybe_remote(host)
-        run_pipeline(state().context(dry_run), pipe, items_from(paths), options, **shortcuts)
+    def cmd(paths, options, **shortcuts):
+        maybe_remote()
+        run_pipeline(state().context(), pipe, items_from(paths), options, **shortcuts)
 
     return cmd
 
@@ -229,6 +249,7 @@ class PipelineGroup(click.Group):
 
 
 @cli.group(cls=PipelineGroup, context_settings=CONTEXT)
+@global_options
 def run():
     """Run a named pipeline (built-in or from config)."""
 
@@ -236,11 +257,12 @@ def run():
 # --- do -------------------------------------------------------------------
 
 @cli.group(context_settings=CONTEXT, name="do")
+@global_options
 def do_():
     """Run one atomic action."""
 
 
-def _do(steps: list[tuple[str, dict]], paths, dry_run: bool):
+def _do(steps: list[tuple[str, dict]], paths, dry_run: bool = False):
     ctx = state().context(dry_run)
     items = items_from(paths)
     for step, opts in steps:
@@ -251,11 +273,11 @@ def _do(steps: list[tuple[str, dict]], paths, dry_run: bool):
 @do_.command(context_settings=CONTEXT, no_args_is_help=True)
 @as_option
 @click.option("--no-probe", is_flag=True, help="Do not consult ffprobe metadata.")
-@on_option
+@global_options
 @click.argument("paths", nargs=-1, required=True, metavar="FILES...")
-def classify(paths, as_kind, no_probe, host):
+def classify(paths, as_kind, no_probe):
     """Determine the library type of each file."""
-    maybe_remote(host)
+    maybe_remote()
     _, items = _do([("classify", {"kind": as_kind, "probe": not no_probe})], paths, False)
     for it in items:
         click.echo(f"{describe(it)}\t{it.label}")
@@ -275,11 +297,11 @@ def naming_options(f):
 
 @do_.command(context_settings=CONTEXT, no_args_is_help=True)
 @naming_options
-@on_option
+@global_options
 @click.argument("paths", nargs=-1, required=True, metavar="FILES|DIRS...")
-def name(paths, as_kind, lookup, title, date, force, host):
+def name(paths, as_kind, lookup, title, date, force):
     """Determine better (Jellyfin) names for files or a directory tree."""
-    maybe_remote(host)
+    maybe_remote()
     _do([("classify", {"kind": as_kind}),
          ("name", {"lookup": lookup, "title": title, "date": date, "force": force})],
         paths, True)
@@ -289,15 +311,14 @@ def name(paths, as_kind, lookup, title, date, force, host):
 @naming_options
 @click.option("--into", type=click.Path(file_okay=False),
               help="Directory to place renamed files under [default: beside the input].")
-@dry_run_option
-@on_option
+@global_options
 @click.argument("paths", nargs=-1, required=True, metavar="FILES|DIRS...")
-def rename(paths, as_kind, lookup, title, date, force, into, dry_run, host):
+def rename(paths, as_kind, lookup, title, date, force, into):
     """Rename files (and their subtitles) to their better names."""
-    maybe_remote(host)
+    maybe_remote()
     _do([("classify", {"kind": as_kind}),
          ("name", {"lookup": lookup, "title": title, "date": date, "force": force}),
-         ("rename", {"into": into})], paths, dry_run)
+         ("rename", {"into": into})], paths)
 
 
 @do_.command(context_settings=CONTEXT, no_args_is_help=True)
@@ -306,15 +327,14 @@ def rename(paths, as_kind, lookup, title, date, force, into, dry_run, host):
 @click.option("-f", "--format", help="yt-dlp format selection.")
 @click.option("-l", "--sub-lang", "sub_langs", multiple=True, help="Subtitle language (repeatable) [default: en].")
 @click.option("--no-subs", is_flag=True, help="Do not download subtitles.")
-@dry_run_option
-@on_option
+@global_options
 @click.argument("urls", nargs=-1, required=True, metavar="URLS...")
-def download(urls, dir, cookies, format, sub_langs, no_subs, dry_run, host):
+def download(urls, dir, cookies, format, sub_langs, no_subs):
     """Download media (and English subtitles) with yt-dlp."""
-    maybe_remote(host)
+    maybe_remote()
     langs = [] if no_subs else (list(sub_langs) or None)
     _, items = _do([("download", {"dir": dir, "cookies": cookies, "format": format,
-                                  "sub_langs": langs})], urls, dry_run)
+                                  "sub_langs": langs})], urls)
     for it in items:
         click.echo(it.label)
 
@@ -323,15 +343,14 @@ def download(urls, dir, cookies, format, sub_langs, no_subs, dry_run, host):
 @as_option
 @click.option("-l", "--lang", "langs", multiple=True, help="Subtitle language (repeatable) [default: en].")
 @click.option("--force", is_flag=True, help="Search even if subtitles exist.")
-@dry_run_option
-@on_option
+@global_options
 @click.argument("paths", nargs=-1, required=True, metavar="FILES|DIRS...")
-def subtitles(paths, as_kind, langs, force, dry_run, host):
+def subtitles(paths, as_kind, langs, force):
     """Download subtitles for movies and episodes, named to match."""
-    maybe_remote(host)
+    maybe_remote()
     _, items = _do([("classify", {"kind": as_kind}),
                     ("subtitles", {"langs": list(langs) or None, "skip_existing": not force})],
-                   paths, dry_run)
+                   paths)
     for it in items:
         for s in it.sidecars:
             click.echo(s)
@@ -342,19 +361,18 @@ def subtitles(paths, as_kind, langs, force, dry_run, host):
 @click.option("-L", "--library", help="Library to transfer into [default: by kind].")
 @click.option("--dest", metavar="DIR|HOST:DIR", help="Transfer into this directory instead of a library.")
 @click.option("--move", is_flag=True, default=None, help="Remove local files after transfer.")
-@dry_run_option
-@on_option
+@global_options
 @click.argument("paths", nargs=-1, required=True, metavar="FILES|DIRS...")
-def transfer(paths, as_kind, library, dest, move, dry_run, host):
+def transfer(paths, as_kind, library, dest, move):
     """Copy files and subtitles into a (local or remote) library.
 
     Movies and episodes are placed in their Jellyfin layout derived from
     their current names; other files keep their names.
     """
-    maybe_remote(host)
+    maybe_remote()
     _, items = _do([("classify", {"kind": as_kind}),
                     ("transfer", {"library": library, "dest": dest, "move": move})],
-                   paths, dry_run)
+                   paths)
     for it in items:
         if "dest" in it.info:
             click.echo(f"{it.label}\t{it.info['dest']}")
@@ -363,6 +381,7 @@ def transfer(paths, as_kind, library, dest, move, dry_run, host):
 # --- admin ----------------------------------------------------------------
 
 @cli.group(context_settings=CONTEXT)
+@global_options
 def admin():
     """Checks and chores that keep pipelines working."""
 
@@ -375,19 +394,20 @@ def admin():
 @click.option("--push", "pushes", multiple=True, metavar="HOST:PATH",
               help="Also copy the file here (repeatable) [default: cookies.push].")
 @click.option("--no-push", is_flag=True, help="Do not copy to cookies.push destinations.")
-@dry_run_option
-def cookies(browser, profile, domains, output, pushes, no_push, dry_run):
+@global_options
+def cookies(browser, profile, domains, output, pushes, no_push):
     """Export browser cookies to a yt-dlp cookies file and place copies.
 
     Log in to YouTube in the browser first.  The file is written mode
     600 and pushed to remote hosts (e.g. the Jellyfin server) so that
     downloads there are authenticated.
     """
+    maybe_remote()
     st = state()
     cfg = st.config["cookies"]
     out = Path(output).expanduser() if output else st.config.path_value("download", "cookies")
     browser = browser or cfg.get("browser")
-    dry = st.dry_run or dry_run
+    dry = st.dry_run
     if dry:
         click.echo(f"[dry-run] would export {browser} cookies to {out}", err=True)
     else:
@@ -409,10 +429,10 @@ def cookies(browser, profile, domains, output, pushes, no_push, dry_run):
 
 @admin.command(context_settings=CONTEXT)
 @click.option("--no-remote", is_flag=True, help="Skip checking library directories.")
-@on_option
-def check(no_remote, host):
+@global_options
+def check(no_remote):
     """Check tools, config, cookies and library directories."""
-    maybe_remote(host)
+    maybe_remote()
     cfg = state().config
     checks = (admin_mod.check_tools() + admin_mod.check_config(cfg)
               + admin_mod.check_cookies(cfg.path_value("download", "cookies")))
@@ -426,8 +446,10 @@ def check(no_remote, host):
 
 @admin.command(context_settings=CONTEXT)
 @click.option("--init", is_flag=True, help="Write an example config file if none exists.")
+@global_options
 def config(init):
     """Show the effective configuration (or create one with --init)."""
+    maybe_remote()
     import json
 
     st = state()
@@ -446,6 +468,7 @@ def config(init):
 @admin.command("setup-library", context_settings=CONTEXT, no_args_is_help=True)
 @click.option("--apply", is_flag=True, help="Run the commands (with sudo, over ssh if remote).")
 @click.argument("names", nargs=-1, required=True, metavar="LIBRARY...")
+@global_options
 def setup_library(names, apply):
     """Share library directories with their configured group.
 
@@ -456,6 +479,7 @@ def setup_library(names, apply):
     made by mytube then remain deletable from the Jellyfin UI without
     logging in as the jellyfin user.
     """
+    maybe_remote()
     cfg = state().config
     for n in names:
         try:
@@ -476,8 +500,10 @@ def setup_library(names, apply):
 
 
 @admin.command(context_settings=CONTEXT)
+@global_options
 def libraries():
     """List configured libraries."""
+    maybe_remote()
     cfg = state().config
     if not cfg.libraries:
         click.echo("no libraries configured; see `mytube admin config --init`", err=True)
@@ -492,8 +518,10 @@ def libraries():
 
 
 @admin.command(context_settings=CONTEXT)
+@global_options
 def pipelines():
     """List pipelines and their steps."""
+    maybe_remote()
     for name, p in sorted(pipeline_mod.pipelines(state().config).items()):
         click.echo(f"{name:10s} {' -> '.join(p.steps)}")
         for step, opts in p.options.items():
