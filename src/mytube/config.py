@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import copy
 import os
+import shlex
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -80,7 +82,9 @@ langs = ["en"]
 # providers = ["opensubtitlescom", "podnapisi"]
 # [subtitles.provider_configs.opensubtitlescom]
 # username = "me"
-# password = "secret"
+# password = "secret"          # or, instead of a plain password:
+# passname = "opensubtitles"     # runs `<passcommand> <passname>`, uses first line
+# passcommand = "pass"           # the default; may include arguments
 
 [naming]
 lookup = true            # canonical titles from TMDb / TVMaze via mnamer
@@ -145,6 +149,54 @@ def _env_layer(environ) -> dict:
                 layer.setdefault(section, {})[key] = parse_value(value)
                 break
     return layer
+
+
+DEFAULT_PASSCOMMAND = "pass"
+
+
+class SecretError(ValueError):
+    pass
+
+
+def lookup_password(passname: str, passcommand: str = DEFAULT_PASSCOMMAND) -> str:
+    """Run ``<passcommand> <passname>`` and return the first line of output."""
+    argv = shlex.split(passcommand) + [passname]
+    try:
+        res = subprocess.run(argv, capture_output=True, text=True, check=True)
+    except (OSError, subprocess.CalledProcessError) as err:
+        detail = getattr(err, "stderr", "") or str(err)
+        raise SecretError(f"{shlex.join(argv)} failed: {detail.strip()}") from None
+    lines = res.stdout.splitlines()
+    if not lines or not lines[0]:
+        raise SecretError(f"{shlex.join(argv)} gave no password")
+    return lines[0]
+
+
+def resolve_secrets(table: dict) -> dict:
+    """Copy of table with each ``passname`` turned into a ``password``.
+
+    Applies recursively to sub-tables.  A table's ``password`` wins over
+    its ``passname``; ``passcommand`` (default ``pass``) names the
+    command run.  The passname and passcommand keys are removed.
+    """
+    out = {}
+    for k, v in table.items():
+        if k in ("passname", "passcommand"):
+            continue
+        out[k] = resolve_secrets(v) if isinstance(v, dict) else v
+    if table.get("passname") and not table.get("password"):
+        out["password"] = lookup_password(table["passname"],
+                                          table.get("passcommand") or DEFAULT_PASSCOMMAND)
+    return out
+
+
+def redact(data):
+    """Copy of config data with passwords hidden, for display."""
+    if isinstance(data, dict):
+        return {k: "********" if k == "password" and v else redact(v) for k, v in data.items()}
+    if isinstance(data, list):
+        return [redact(v) for v in data]
+    return data
 
 
 def parse_value(text: str):

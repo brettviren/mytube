@@ -21,7 +21,7 @@ from . import lookup as lookup_mod
 from . import naming
 from . import subtitles as subtitles_mod
 from . import transfer as transfer_mod
-from .config import Config
+from .config import Config, SecretError, resolve_secrets
 from .media import Item
 
 ACTIONS: dict[str, Callable] = {}
@@ -280,6 +280,7 @@ def subtitles(items: list[Item], ctx: Context, langs: list[str] | None = None,
     """Download subtitles for movies and episodes and attach them."""
     cfg = ctx.config["subtitles"]
     langs = _pick(langs, cfg, "langs") or ["en"]
+    provider_configs = None  # secrets are resolved on first use
     for it in items:
         if it.path is None or it.kind not in ("movie", "episode"):
             continue
@@ -293,10 +294,16 @@ def subtitles(items: list[Item], ctx: Context, langs: list[str] | None = None,
         ctx.act(f"search {','.join(langs)} subtitles for {it.path.name}")
         if ctx.dry_run:
             continue
+        if provider_configs is None:
+            try:
+                provider_configs = resolve_secrets(cfg.get("provider_configs") or {})
+            except SecretError as err:
+                ctx.warn(f"skipping subtitles: {err}")
+                return items
         try:
             got = subtitles_mod.fetch(
                 it.path, langs, _pick(providers, cfg, "providers") or None,
-                cfg.get("provider_configs") or None,
+                provider_configs or None,
                 bool(_pick(hearing_impaired, cfg, "hearing_impaired")),
                 kind=it.kind, info=it.info)
         except Exception as err:

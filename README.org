@@ -22,6 +22,21 @@ for many videos, browser cookies:
 mytube admin cookies --browser firefox --push jellyfin:/home/me/.config/mytube/cookies.txt
 #+end_src
 
+* Secrets
+
+Any config table taking a ~password~ (e.g. a subtitle provider under
+~[subtitles.provider_configs.<provider>]~) may instead give a ~passname~.
+mytube then runs ~<passcommand> <passname>~ (~passcommand~ defaults to
+~pass~ and may include arguments) and uses the first line of output.  A
+~password~, if also given, wins.  The command runs only when the secret
+is needed, and ~mytube admin config~ hides passwords.
+
+#+begin_src toml
+[subtitles.provider_configs.opensubtitlescom]
+username = "me"
+passname = "web/opensubtitles.com"
+#+end_src
+
 * Usage
 
 #+begin_src shell

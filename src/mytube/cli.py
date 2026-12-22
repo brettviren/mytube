@@ -17,7 +17,7 @@ import click
 
 from . import actions, admin as admin_mod, pipeline as pipeline_mod, remote
 from .actions import Context, describe
-from .config import EXAMPLE, Config, default_path
+from .config import EXAMPLE, Config, default_path, redact
 from .media import collect
 
 CONTEXT = {"help_option_names": ["-h", "--help"]}
@@ -438,7 +438,7 @@ def config(init):
         click.echo(f"wrote {path}; edit libraries to match your Jellyfin server")
         return
     click.echo(f"# {st.config.path or 'no config file; defaults only'}")
-    click.echo(json.dumps(st.config.data, indent=2, default=str))
+    click.echo(json.dumps(redact(st.config.data), indent=2, default=str))
 
 
 @admin.command(context_settings=CONTEXT)
