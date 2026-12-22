@@ -1,0 +1,69 @@
+#+title: mytube
+
+Get media files into [[https://jellyfin.org][Jellyfin]] libraries.
+
+~mytube~ provides small atomic actions (classify, name, rename, download,
+subtitles, transfer), named pipelines built from them, and auto-detection
+that picks the right pipeline for the files or URLs given.
+
+* Install
+
+#+begin_src shell
+uv tool install .        # or: uv run mytube ...
+mytube admin config --init
+$EDITOR ~/.config/mytube/config.toml   # set library destinations
+mytube admin check
+#+end_src
+
+YouTube downloads need a JavaScript runtime (deno) for yt-dlp and,
+for many videos, browser cookies:
+
+#+begin_src shell
+mytube admin cookies --browser firefox --push jellyfin:/home/me/.config/mytube/cookies.txt
+#+end_src
+
+* Usage
+
+#+begin_src shell
+mytube -n ~/Downloads/stuff        # show what is detected and planned
+mytube ~/Downloads/stuff           # do it
+mytube --as series ~/dl/Show       # force the kind
+mytube https://youtu.be/XXXX       # download + transfer to the videos library
+mytube --on jellyfin https://youtu.be/XXXX   # same, executed on the server
+#+end_src
+
+** Pipelines (~mytube run <pipeline>~)
+
+| pipeline | steps                                         |
+|----------+-----------------------------------------------|
+| youtube  | download -> transfer                          |
+| movie    | classify -> name -> rename -> subtitles -> transfer |
+| series   | classify -> name -> rename -> subtitles -> transfer |
+| video    | classify -> name -> rename -> transfer        |
+
+Step options may be set per pipeline in the config (~[pipelines.movie.transfer]~)
+or on the command line (~-O transfer.move=true~).  New pipelines are
+defined in the config with a ~steps~ list.  ~mytube admin pipelines~ lists them.
+
+** Atomic actions (~mytube do <action>~)
+
+- ~classify~ :: library type of each file (movie, episode, video, audio)
+- ~name~ :: show the Jellyfin name for files or a directory tree
+- ~rename~ :: apply that naming, moving subtitle sidecars along
+- ~download~ :: yt-dlp with cookies and English subtitles
+- ~subtitles~ :: fetch subtitles with subliminal, named to match
+- ~transfer~ :: rsync into a local or ~host:/path~ library
+
+** Admin (~mytube admin <command>~)
+
+~check~, ~config~, ~cookies~, ~libraries~, ~pipelines~.
+
+* Naming
+
+- movies :: ~Title (Year)/Title (Year).ext~
+- series :: ~Show (Year)/Season 01/Show S01E02 - Episode Title.ext~
+- videos :: ~naming.video~ template, default ~{date:%Y}/{date:%Y-%m-%d} {title}~
+- subtitles :: video name plus language, e.g. ~Title (Year).en.srt~
+
+Names come from guessit; with ~naming.lookup~ (default on) canonical
+titles and episode titles are looked up on TMDb and TVMaze via mnamer.

@@ -1,0 +1,466 @@
+"""mytube command line interface.
+
+    mytube [options] FILES|URLS...      auto-detect and run pipelines
+    mytube do <action> [options] ...    run one atomic action
+    mytube run <pipeline> [options] ... run a named pipeline
+    mytube admin <command> ...          checks and chores
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import click
+
+from . import actions, admin as admin_mod, pipeline as pipeline_mod, remote
+from .actions import Context, describe
+from .config import EXAMPLE, Config, default_path
+from .media import collect
+
+CONTEXT = {"help_option_names": ["-h", "--help"]}
+
+
+@dataclass
+class State:
+    argv: list[str] = field(default_factory=list)
+    config_path: str | None = None
+    dry_run: bool = False
+    yes: bool = False
+    _config: Config | None = None
+
+    @property
+    def config(self) -> Config:
+        if self._config is None:
+            try:
+                self._config = Config.load(self.config_path)
+            except (FileNotFoundError, ValueError) as err:
+                raise click.ClickException(str(err)) from None
+        return self._config
+
+    def context(self, dry_run: bool = False) -> Context:
+        return Context(
+            config=self.config,
+            dry_run=self.dry_run or dry_run,
+            interactive=not self.yes and sys.stdin.isatty(),
+            say=lambda m: click.echo(m, err=True),
+            ask=lambda q, d: click.prompt(q, default=d or None, err=True),
+        )
+
+
+def state() -> State:
+    return click.get_current_context().find_object(State)
+
+
+def items_from(args) -> list:
+    try:
+        return collect(list(args))
+    except FileNotFoundError as err:
+        raise click.BadParameter(f"no such file: {err}", param_hint="FILES") from None
+
+
+def maybe_remote(host: str | None) -> None:
+    """If host is given, re-run this command line there and exit."""
+    if not host:
+        return
+    st = state()
+    argv = remote.strip_option(st.argv, ("--on",))
+    cmd = remote.ssh_argv(host, argv, st.config["remote"].get("command", "mytube"),
+                          tty=sys.stdin.isatty())
+    click.echo(f"running on {host}: {cmd[-1]}", err=True)
+    sys.exit(subprocess.run(cmd).returncode)
+
+
+# --- shared options -------------------------------------------------------
+
+def dry_run_option(f):
+    return click.option("-n", "--dry-run", is_flag=True,
+                        help="Show what would be done without doing it.")(f)
+
+
+def on_option(f):
+    return click.option("--on", "host", metavar="HOST",
+                        help="Run this command on HOST via ssh (paths are remote).")(f)
+
+
+def as_option(f):
+    return click.option("-a", "--as", "as_kind", metavar="KIND",
+                        help="Force the kind: movie, series, video (or a pipeline name).")(f)
+
+
+def pipeline_options(f):
+    for opt in reversed([
+        dry_run_option,
+        on_option,
+        click.option("-O", "--option", "options", multiple=True, metavar="STEP.KEY=VALUE",
+                     help="Set an option of a pipeline step, e.g. transfer.move=true."),
+        click.option("-L", "--library", help="Library to transfer into (see admin libraries)."),
+        click.option("--dest", metavar="DIR|HOST:DIR", help="Transfer into this directory instead of a library."),
+        click.option("--title", help="Title for home videos (skips the prompt)."),
+        click.option("--lookup/--no-lookup", default=None, help="Look up canonical titles online."),
+        click.option("--move", is_flag=True, default=None, help="Remove local files after transfer."),
+    ]):
+        f = opt(f)
+    return f
+
+
+SHORTCUTS = {
+    "library": ("transfer", "library"),
+    "dest": ("transfer", "dest"),
+    "title": ("name", "title"),
+    "lookup": ("name", "lookup"),
+    "move": ("transfer", "move"),
+}
+
+
+def overrides_from(pipe: pipeline_mod.Pipeline, options, **shortcuts) -> dict:
+    try:
+        over = pipeline_mod.parse_overrides(list(options))
+    except ValueError as err:
+        raise click.BadParameter(str(err), param_hint="-O") from None
+    for key, val in shortcuts.items():
+        step, opt = SHORTCUTS[key]
+        if val is not None and step in pipe.steps:
+            over.setdefault(step, {}).setdefault(opt, val)
+    return over
+
+
+def run_pipeline(ctx: Context, pipe, items, options, **shortcuts):
+    over = overrides_from(pipe, options, **shortcuts)
+    try:
+        items = pipeline_mod.run(pipe, items, ctx, over)
+    except ValueError as err:
+        raise click.ClickException(str(err)) from None
+    for it in items:
+        if "dest" in it.info:
+            click.echo(f"{it.label}\t{it.info['dest']}")
+    return items
+
+
+# --- root -----------------------------------------------------------------
+
+class AutoGroup(click.Group):
+    """A group that runs the ``auto`` command when no subcommand is named."""
+
+    def resolve_command(self, ctx, args):
+        if args and args[0] not in self.commands:
+            return "auto", self.commands["auto"], args
+        return super().resolve_command(ctx, args)
+
+
+@click.group(cls=AutoGroup, context_settings={**CONTEXT, "ignore_unknown_options": True},
+             no_args_is_help=True)
+@click.option("-c", "--config", "config_path", type=click.Path(dir_okay=False),
+              help=f"Config file [default: {default_path()}].")
+@dry_run_option
+@click.option("-y", "--yes", is_flag=True, help="Never prompt; accept suggested values.")
+@click.pass_context
+def cli(cctx, config_path, dry_run, yes):
+    """Get media files into Jellyfin libraries.
+
+    Given FILES or URLS without a command, mytube guesses which pipeline
+    handles each (youtube, movie, series, video) and runs it.  Use
+    --dry-run to see what was guessed.
+    """
+    st = cctx.ensure_object(State)
+    st.config_path, st.dry_run, st.yes = config_path, dry_run, yes
+
+
+@cli.command(context_settings=CONTEXT, no_args_is_help=True)
+@as_option
+@pipeline_options
+@click.argument("paths", nargs=-1, required=True, metavar="FILES|URLS...")
+def auto(paths, as_kind, dry_run, host, options, **shortcuts):
+    """Detect and run the right pipeline(s) for FILES or URLS.
+
+    This is the default when mytube is given files without a command.
+    """
+    maybe_remote(host)
+    st = state()
+    ctx = st.context(dry_run)
+    try:
+        groups = pipeline_mod.detect(items_from(paths), ctx, as_kind)
+    except ValueError as err:
+        raise click.BadParameter(str(err), param_hint="--as") from None
+    pipes = pipeline_mod.pipelines(st.config)
+    for name, items in groups:
+        click.echo(f"detected {name or 'unhandled'}: {len(items)} item(s)", err=True)
+        for it in items:
+            click.echo(f"  {describe(it) if it.path else 'url     '}  {it.label}", err=True)
+    for name, items in groups:
+        if name is None:
+            click.echo(f"skipping {len(items)} item(s) no pipeline handles", err=True)
+            continue
+        run_pipeline(ctx, pipes[name], items, options, **shortcuts)
+
+
+# --- run ------------------------------------------------------------------
+
+def _pipeline_command(pipe: pipeline_mod.Pipeline) -> click.Command:
+    @click.command(pipe.name, context_settings=CONTEXT, no_args_is_help=True,
+                   help=f"{pipe.help}\n\nSteps: {' -> '.join(pipe.steps)}",
+                   short_help=pipe.help)
+    @pipeline_options
+    @click.argument("paths", nargs=-1, required=True, metavar="FILES|URLS...")
+    def cmd(paths, dry_run, host, options, **shortcuts):
+        maybe_remote(host)
+        run_pipeline(state().context(dry_run), pipe, items_from(paths), options, **shortcuts)
+
+    return cmd
+
+
+class PipelineGroup(click.Group):
+    def _pipes(self, cctx):
+        st = cctx.find_object(State) or State()
+        try:
+            return pipeline_mod.pipelines(st.config)
+        except ValueError as err:
+            raise click.ClickException(str(err)) from None
+
+    def list_commands(self, cctx):
+        return sorted(self._pipes(cctx))
+
+    def get_command(self, cctx, name):
+        pipe = self._pipes(cctx).get(name)
+        return _pipeline_command(pipe) if pipe else None
+
+
+@cli.group(cls=PipelineGroup, context_settings=CONTEXT)
+def run():
+    """Run a named pipeline (built-in or from config)."""
+
+
+# --- do -------------------------------------------------------------------
+
+@cli.group(context_settings=CONTEXT, name="do")
+def do_():
+    """Run one atomic action."""
+
+
+def _do(steps: list[tuple[str, dict]], paths, dry_run: bool):
+    ctx = state().context(dry_run)
+    items = items_from(paths)
+    for step, opts in steps:
+        items = actions.ACTIONS[step](items, ctx, **{k: v for k, v in opts.items() if v is not None})
+    return ctx, items
+
+
+@do_.command(context_settings=CONTEXT, no_args_is_help=True)
+@as_option
+@click.option("--no-probe", is_flag=True, help="Do not consult ffprobe metadata.")
+@on_option
+@click.argument("paths", nargs=-1, required=True, metavar="FILES...")
+def classify(paths, as_kind, no_probe, host):
+    """Determine the library type of each file."""
+    maybe_remote(host)
+    _, items = _do([("classify", {"kind": as_kind, "probe": not no_probe})], paths, False)
+    for it in items:
+        click.echo(f"{describe(it)}\t{it.label}")
+
+
+def naming_options(f):
+    for opt in reversed([
+        as_option,
+        click.option("--lookup/--no-lookup", default=None, help="Look up canonical titles online."),
+        click.option("--title", help="Title for home videos (skips the prompt)."),
+        click.option("--date", metavar="YYYY-MM-DD", help="Recording date for home videos."),
+        click.option("--force", is_flag=True, help="Rename even already named items."),
+    ]):
+        f = opt(f)
+    return f
+
+
+@do_.command(context_settings=CONTEXT, no_args_is_help=True)
+@naming_options
+@on_option
+@click.argument("paths", nargs=-1, required=True, metavar="FILES|DIRS...")
+def name(paths, as_kind, lookup, title, date, force, host):
+    """Determine better (Jellyfin) names for files or a directory tree."""
+    maybe_remote(host)
+    _do([("classify", {"kind": as_kind}),
+         ("name", {"lookup": lookup, "title": title, "date": date, "force": force})],
+        paths, True)
+
+
+@do_.command(context_settings=CONTEXT, no_args_is_help=True)
+@naming_options
+@click.option("--into", type=click.Path(file_okay=False),
+              help="Directory to place renamed files under [default: beside the input].")
+@dry_run_option
+@on_option
+@click.argument("paths", nargs=-1, required=True, metavar="FILES|DIRS...")
+def rename(paths, as_kind, lookup, title, date, force, into, dry_run, host):
+    """Rename files (and their subtitles) to their better names."""
+    maybe_remote(host)
+    _do([("classify", {"kind": as_kind}),
+         ("name", {"lookup": lookup, "title": title, "date": date, "force": force}),
+         ("rename", {"into": into})], paths, dry_run)
+
+
+@do_.command(context_settings=CONTEXT, no_args_is_help=True)
+@click.option("-d", "--dir", type=click.Path(file_okay=False), help="Download directory.")
+@click.option("--cookies", type=click.Path(dir_okay=False), help="Cookies file for yt-dlp.")
+@click.option("-f", "--format", help="yt-dlp format selection.")
+@click.option("-l", "--sub-lang", "sub_langs", multiple=True, help="Subtitle language (repeatable) [default: en].")
+@click.option("--no-subs", is_flag=True, help="Do not download subtitles.")
+@dry_run_option
+@on_option
+@click.argument("urls", nargs=-1, required=True, metavar="URLS...")
+def download(urls, dir, cookies, format, sub_langs, no_subs, dry_run, host):
+    """Download media (and English subtitles) with yt-dlp."""
+    maybe_remote(host)
+    langs = [] if no_subs else (list(sub_langs) or None)
+    _, items = _do([("download", {"dir": dir, "cookies": cookies, "format": format,
+                                  "sub_langs": langs})], urls, dry_run)
+    for it in items:
+        click.echo(it.label)
+
+
+@do_.command(context_settings=CONTEXT, no_args_is_help=True)
+@as_option
+@click.option("-l", "--lang", "langs", multiple=True, help="Subtitle language (repeatable) [default: en].")
+@click.option("--force", is_flag=True, help="Search even if subtitles exist.")
+@dry_run_option
+@on_option
+@click.argument("paths", nargs=-1, required=True, metavar="FILES|DIRS...")
+def subtitles(paths, as_kind, langs, force, dry_run, host):
+    """Download subtitles for movies and episodes, named to match."""
+    maybe_remote(host)
+    _, items = _do([("classify", {"kind": as_kind}),
+                    ("subtitles", {"langs": list(langs) or None, "skip_existing": not force})],
+                   paths, dry_run)
+    for it in items:
+        for s in it.sidecars:
+            click.echo(s)
+
+
+@do_.command(context_settings=CONTEXT, no_args_is_help=True)
+@as_option
+@click.option("-L", "--library", help="Library to transfer into [default: by kind].")
+@click.option("--dest", metavar="DIR|HOST:DIR", help="Transfer into this directory instead of a library.")
+@click.option("--move", is_flag=True, default=None, help="Remove local files after transfer.")
+@dry_run_option
+@on_option
+@click.argument("paths", nargs=-1, required=True, metavar="FILES|DIRS...")
+def transfer(paths, as_kind, library, dest, move, dry_run, host):
+    """Copy files and subtitles into a (local or remote) library.
+
+    Movies and episodes are placed in their Jellyfin layout derived from
+    their current names; other files keep their names.
+    """
+    maybe_remote(host)
+    _, items = _do([("classify", {"kind": as_kind}),
+                    ("transfer", {"library": library, "dest": dest, "move": move})],
+                   paths, dry_run)
+    for it in items:
+        if "dest" in it.info:
+            click.echo(f"{it.label}\t{it.info['dest']}")
+
+
+# --- admin ----------------------------------------------------------------
+
+@cli.group(context_settings=CONTEXT)
+def admin():
+    """Checks and chores that keep pipelines working."""
+
+
+@admin.command(context_settings=CONTEXT)
+@click.option("-b", "--browser", help="Browser to read cookies from [default: from config].")
+@click.option("-p", "--profile", help="Browser profile name or path.")
+@click.option("--domain", "domains", multiple=True, help="Keep cookies of this domain (repeatable).")
+@click.option("-o", "--output", type=click.Path(dir_okay=False), help="Cookies file [default: download.cookies].")
+@click.option("--push", "pushes", multiple=True, metavar="HOST:PATH",
+              help="Also copy the file here (repeatable) [default: cookies.push].")
+@click.option("--no-push", is_flag=True, help="Do not copy to cookies.push destinations.")
+@dry_run_option
+def cookies(browser, profile, domains, output, pushes, no_push, dry_run):
+    """Export browser cookies to a yt-dlp cookies file and place copies.
+
+    Log in to YouTube in the browser first.  The file is written mode
+    600 and pushed to remote hosts (e.g. the Jellyfin server) so that
+    downloads there are authenticated.
+    """
+    st = state()
+    cfg = st.config["cookies"]
+    out = Path(output).expanduser() if output else st.config.path_value("download", "cookies")
+    browser = browser or cfg.get("browser")
+    dry = st.dry_run or dry_run
+    if dry:
+        click.echo(f"[dry-run] would export {browser} cookies to {out}", err=True)
+    else:
+        try:
+            info = admin_mod.make_cookies(browser, out, profile or cfg.get("profile"),
+                                          list(domains) or cfg.get("domains"))
+        except Exception as err:
+            raise click.ClickException(f"cookie export failed: {err}") from None
+        click.echo(f"wrote {info['count']} cookies to {out}"
+                   f" ({'logged in' if info['logged_in'] else 'NOT logged in'})", err=True)
+    targets = [] if no_push else (list(pushes) or cfg.get("push", []))
+    try:
+        for cmd in admin_mod.push_cookies(out, targets, dry_run=dry):
+            click.echo(("[dry-run] " if dry else "") + " ".join(cmd), err=True)
+    except subprocess.CalledProcessError as err:
+        raise click.ClickException(f"push failed: {err}") from None
+
+
+@admin.command(context_settings=CONTEXT)
+@click.option("--no-remote", is_flag=True, help="Skip checking library directories.")
+@on_option
+def check(no_remote, host):
+    """Check tools, config, cookies and library directories."""
+    maybe_remote(host)
+    cfg = state().config
+    checks = (admin_mod.check_tools() + admin_mod.check_config(cfg)
+              + admin_mod.check_cookies(cfg.path_value("download", "cookies")))
+    if not no_remote:
+        checks += admin_mod.check_libraries(cfg)
+    for c in checks:
+        click.echo(f"{'ok  ' if c.ok else 'FAIL'}  {c.name:24s} {c.detail}")
+    if not all(c.ok for c in checks):
+        sys.exit(1)
+
+
+@admin.command(context_settings=CONTEXT)
+@click.option("--init", is_flag=True, help="Write an example config file if none exists.")
+def config(init):
+    """Show the effective configuration (or create one with --init)."""
+    import json
+
+    st = state()
+    if init:
+        path = Path(st.config_path).expanduser() if st.config_path else default_path()
+        if path.exists():
+            raise click.ClickException(f"{path} exists; not overwriting")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(EXAMPLE)
+        click.echo(f"wrote {path}; edit libraries to match your Jellyfin server")
+        return
+    click.echo(f"# {st.config.path or 'no config file; defaults only'}")
+    click.echo(json.dumps(st.config.data, indent=2, default=str))
+
+
+@admin.command(context_settings=CONTEXT)
+def libraries():
+    """List configured libraries."""
+    cfg = state().config
+    if not cfg.libraries:
+        click.echo("no libraries configured; see `mytube admin config --init`", err=True)
+    for n, lib in cfg.libraries.items():
+        mark = "*" if lib.get("default") else " "
+        click.echo(f"{mark}{n:16s} {lib.get('type', '?'):8s} {lib.get('dest', '?')}")
+
+
+@admin.command(context_settings=CONTEXT)
+def pipelines():
+    """List pipelines and their steps."""
+    for name, p in sorted(pipeline_mod.pipelines(state().config).items()):
+        click.echo(f"{name:10s} {' -> '.join(p.steps)}")
+        for step, opts in p.options.items():
+            click.echo(f"{'':10s}   {step}: {opts}")
+
+
+def main(argv: list[str] | None = None) -> None:
+    argv = sys.argv[1:] if argv is None else argv
+    cli.main(args=argv, prog_name="mytube", obj=State(argv=list(argv)))
