@@ -4,6 +4,10 @@ Goal: an old directory on the server, owned by you, holding movies,
 episodes, home videos and YouTube downloads, emptied into the right
 Jellyfin libraries.
 
+This guide runs pipelines directly, which suits a directory of a few dozen
+files.  For more, or to review every name before anything moves, see
+[Plan, edit and apply a big move](plan-and-apply.md).
+
 Work on the server, so files move over its local disk, not the network:
 
 ```sh
@@ -69,5 +73,5 @@ mytube admin check
 
 Then rescan the libraries in Jellyfin.
 
-Note: `--move` copies and then deletes, even within one disk, so a large
-directory takes time and needs free space for the largest file.
+With `--move`, files going to a library on the same disk are renamed
+there instantly; anything else is copied, then deleted.

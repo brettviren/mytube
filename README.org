@@ -115,6 +115,12 @@ defined in the config with a ~steps~ list.  ~mytube admin pipelines~ lists them.
 - ~subtitles~ :: fetch subtitles with subliminal, named to match
 - ~transfer~ :: rsync into a local or ~host:/path~ library
 
+** Plans (~mytube plan~, ~mytube apply~)
+
+For many mixed files: ~mytube plan DIR --move -o plan.toml~ writes the
+kind, library and new name of every file; edit it, then
+~mytube apply plan.toml~.  See [[file:docs/howtos/plan-and-apply.md][the howto]].
+
 ** Admin (~mytube admin <command>~)
 
 ~check~, ~config~, ~cookies~, ~libraries~, ~pipelines~.

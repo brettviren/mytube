@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import errno
+import grp
 import os
 import re
 import shlex
@@ -110,6 +112,71 @@ def sharing_args(group: str | None, chmod: str | None = None) -> list[str]:
     if chmod:
         args.append(f"--chmod={chmod}")
     return args
+
+
+_NUMERIC_CHMOD = re.compile(r"^([DF]?)([0-7]{3,4})$")
+
+
+def parse_chmod(spec: str | None) -> tuple[int | None, int | None] | None:
+    """(dir mode, file mode) of a numeric rsync --chmod spec like "D2775,F664".
+
+    Returns (None, None) for no spec and None for a symbolic spec,
+    which only rsync can apply.
+    """
+    dmode = fmode = None
+    for part in filter(None, (spec or "").split(",")):
+        m = _NUMERIC_CHMOD.match(part.strip())
+        if not m:
+            return None
+        mode = int(m[2], 8)
+        if m[1] in ("", "D"):
+            dmode = mode
+        if m[1] in ("", "F"):
+            fmode = mode
+    return dmode, fmode
+
+
+def _existing_ancestor(path: Path) -> Path:
+    while not path.exists():
+        path = path.parent
+    return path
+
+
+def can_rename(src: Path, dst: Path, chmod: str | None) -> bool:
+    """True if src can be moved to dst by a rename (same filesystem)."""
+    if parse_chmod(chmod) is None:
+        return False
+    try:
+        return src.stat().st_dev == _existing_ancestor(dst.parent).stat().st_dev
+    except OSError:
+        return False
+
+
+def local_move(src: Path, dst: Path, group: str | None = None, chmod: str | None = None) -> bool:
+    """Move src to dst with a rename, then set group and file mode.
+
+    Much faster than copying when both are on one filesystem.  Returns
+    False (having done nothing) when a rename cannot do it.  Refuses to
+    replace an existing dst.
+    """
+    chmod = chmod or (DEFAULT_SHARED_CHMOD if group else None)
+    if not can_rename(src, dst, chmod):
+        return False
+    if dst.exists():
+        raise FileExistsError(f"{dst} exists")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.rename(src, dst)
+    except OSError as err:
+        if err.errno == errno.EXDEV:
+            return False
+        raise
+    if group:
+        os.chown(dst, -1, grp.getgrnam(group).gr_gid)
+    fmode = parse_chmod(chmod)[1]
+    if fmode is not None:
+        os.chmod(dst, fmode)
+    return True
 
 
 def parent_dirs(top: Dest, rel: PurePosixPath) -> list[str]:

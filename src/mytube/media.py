@@ -53,6 +53,7 @@ class Item:
     info: dict = field(default_factory=dict)
     relpath: PurePosixPath | None = None
     sidecars: list[Path] = field(default_factory=list)
+    library: str | None = None
 
     @property
     def label(self) -> str:

@@ -40,6 +40,7 @@ Use `git` freely to commit work locally as logical units are completed. Never pu
 - `download.py`, `subtitles.py`, `transfer.py`, `cookies.py` — thin wrappers over yt-dlp, subliminal, rsync/ssh, browser cookies.
 - `actions.py` — atomic actions registered in `ACTIONS`; signature `(items, ctx, **opts) -> items`. Options default from config; honor `ctx.dry_run` by reporting and updating items as if done.
 - `pipeline.py` — built-in pipelines, config-defined pipelines, `-O step.key=value` overrides, auto `detect`.
+- `plan.py` — `mytube plan`/`apply`: editable TOML plan of per-file kind/library/name, checked as a whole before any transfer.
 - `admin.py` — checks and cookie export/push.
 - `cli.py` — Click only: `mytube [FILES]` (routes to `auto`), `do`, `run` (dynamic, one command per pipeline), `admin`. `--on HOST` re-runs the command line over ssh.
 

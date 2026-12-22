@@ -347,7 +347,10 @@ def transfer(items: list[Item], ctx: Context, library: str | None = None,
 
     A library's ``group`` (and optional ``chmod``) make the copies
     group-owned and group-writable, so a server process in that group
-    (Jellyfin) can delete them.
+    (Jellyfin) can delete them.  Each item goes to ``library``, else the
+    item's own library, else the default library for its kind.  With
+    move, a local destination on the same filesystem is reached by a
+    rename rather than a copy.
     """
     cfg = ctx.config["transfer"]
     move = bool(_pick(move, cfg, "move"))
@@ -361,21 +364,27 @@ def transfer(items: list[Item], ctx: Context, library: str | None = None,
             if dest:
                 top = transfer_mod.Dest.parse(dest)
             else:
-                name = library or ctx.config.library_for(it.kind)
+                name = library or it.library or ctx.config.library_for(it.kind)
                 lib = ctx.config.library(name)
                 top = ctx.config.library_dest(name)
         except KeyError as err:
             ctx.warn(f"not transferring {it.path.name}: {err.args[0]}")
             continue
         grp = group or lib.get("group")
-        args = extra + transfer_mod.sharing_args(grp, chmod or lib.get("chmod"))
+        mode = chmod or lib.get("chmod")
+        args = extra + transfer_mod.sharing_args(grp, mode)
         rel = it.relpath or default_relpath(it)
         files = [(it.path, rel)] + [(sc, naming.sidecar_relpath(it.path, rel, sc)) for sc in it.sidecars]
         for src, srel in files:
             target = top.join(srel)
-            ctx.act(f"transfer {src.name} -> {target}")
+            rename = (move and top.host is None
+                      and transfer_mod.can_rename(src, Path(target.path), mode))
+            ctx.act(f"{'move' if rename else 'transfer'} {src.name} -> {target}")
             try:
-                transfer_mod.copy([src], target, move, args, into=False, dry_run=ctx.dry_run)
+                if rename and not ctx.dry_run:
+                    rename = transfer_mod.local_move(src, Path(target.path), grp, mode)
+                if not rename:
+                    transfer_mod.copy([src], target, move, args, into=False, dry_run=ctx.dry_run)
             except Exception as err:
                 ctx.warn(f"transfer failed: {err}")
                 break

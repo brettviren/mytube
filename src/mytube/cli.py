@@ -3,6 +3,7 @@
     mytube [options] FILES|URLS...      auto-detect and run pipelines
     mytube do <action> [options] ...    run one atomic action
     mytube run <pipeline> [options] ... run a named pipeline
+    mytube plan FILES > PLAN; mytube apply PLAN   edit, then do
     mytube admin <command> ...          checks and chores
 """
 
@@ -10,12 +11,13 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import click
 
-from . import actions, admin as admin_mod, pipeline as pipeline_mod, remote
+from . import actions, admin as admin_mod, pipeline as pipeline_mod, plan as plan_mod, remote
 from .actions import Context, describe
 from .config import EXAMPLE, Config, default_path, redact
 from .media import collect
@@ -214,6 +216,63 @@ def auto(paths, as_kind, options, **shortcuts):
             click.echo(f"skipping {len(items)} item(s) no pipeline handles", err=True)
             continue
         run_pipeline(ctx, pipes[name], items, options, **shortcuts)
+
+
+# --- plan / apply ---------------------------------------------------------
+
+@cli.command(context_settings=CONTEXT, no_args_is_help=True)
+@as_option
+@click.option("--lookup/--no-lookup", default=None, help="Look up canonical titles online.")
+@click.option("--move", is_flag=True, help="Plan to move files (default: copy).")
+@click.option("-l", "--subtitles", "langs", multiple=True, metavar="LANG",
+              help="Plan to fetch subtitles in LANG (repeatable).")
+@click.option("-o", "--output", type=click.Path(dir_okay=False, writable=True),
+              help="Write the plan here [default: stdout].")
+@global_options
+@click.argument("paths", nargs=-1, required=True, metavar="FILES|DIRS...")
+def plan(paths, as_kind, lookup, move, langs, output):
+    """Write an editable plan of where each file would go.
+
+    Review and edit the plan (TOML), then run `mytube apply PLAN`.
+    Nothing is changed by making a plan, and nobody is asked for
+    titles: home videos get suggested ones to edit.
+    """
+    maybe_remote()
+    ctx = state().context()
+    ctx.interactive = False
+    entries = plan_mod.make(items_from(paths), ctx, as_kind=as_kind, lookup=lookup)
+    text = plan_mod.dump(entries, move=move, subtitles=list(langs), sources=list(paths))
+    if output:
+        Path(output).write_text(text)
+        click.echo(f"wrote {output}: {len(entries)} item(s)", err=True)
+    else:
+        click.echo(text)
+
+
+@cli.command(context_settings=CONTEXT, no_args_is_help=True)
+@click.option("--move/--copy", default=None, help="Override the plan's move setting.")
+@click.option("-l", "--subtitles", "langs", multiple=True, metavar="LANG",
+              help="Override the plan's subtitle languages (repeatable).")
+@click.option("--no-subtitles", is_flag=True, help="Do not fetch subtitles.")
+@global_options
+@click.argument("plan_file", type=click.Path(exists=True, dir_okay=False), metavar="PLAN")
+def apply(plan_file, move, langs, no_subtitles):
+    """Carry out a plan made by `mytube plan` (and edited by you).
+
+    The whole plan is checked first; any problem stops it before a
+    single file is touched.
+    """
+    maybe_remote()
+    subs = [] if no_subtitles else (list(langs) or None)
+    try:
+        done = plan_mod.apply(Path(plan_file), state().context(), move=move, subtitles=subs)
+    except plan_mod.PlanError as err:
+        raise click.ClickException("plan has problems:\n  " + "\n  ".join(err.args[0])) from None
+    except tomllib.TOMLDecodeError as err:
+        raise click.ClickException(f"{plan_file}: {err}") from None
+    for it in done:
+        if "dest" in it.info:
+            click.echo(f"{it.label}\t{it.info['dest']}")
 
 
 # --- run ------------------------------------------------------------------
