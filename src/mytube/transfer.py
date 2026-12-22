@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import socket
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -12,19 +13,46 @@ from pathlib import Path, PurePosixPath
 _REMOTE = re.compile(r"^(?P<host>[^/:]+):(?P<path>.*)$")
 
 
+def local_hostname(environ=os.environ) -> str:
+    """This machine's name (``$MYTUBE_HOSTNAME`` overrides)."""
+    return environ.get("MYTUBE_HOSTNAME") or socket.gethostname()
+
+
+def is_local_host(host: str | None, environ=os.environ) -> bool:
+    """True if host (possibly ``user@host``) names this machine.
+
+    Names compare case-insensitively, by their first component, so
+    ``yobox`` matches ``yobox.example.org``.
+    """
+    if not host:
+        return True
+    want = host.rpartition("@")[2].lower().split(".")[0]
+    return want in ("localhost", local_hostname(environ).lower().split(".")[0])
+
+
 @dataclass(frozen=True)
 class Dest:
-    """A directory, local or ``host:path`` on a remote machine."""
+    """A directory, local or ``host:path`` on a remote machine.
+
+    A host naming this machine is dropped so the path is used directly,
+    which lets one config work from every host it is synced to.
+    """
 
     host: str | None
     path: str
 
     @classmethod
+    def at(cls, host: str | None, path: str) -> "Dest":
+        if is_local_host(host):
+            return cls(None, os.path.expanduser(path))
+        return cls(host, path or ".")
+
+    @classmethod
     def parse(cls, spec: str) -> "Dest":
         m = _REMOTE.match(spec)
         if m:
-            return cls(m["host"], m["path"] or ".")
-        return cls(None, os.path.expanduser(spec))
+            return cls.at(m["host"], m["path"])
+        return cls.at(None, spec)
 
     def join(self, rel: PurePosixPath | str) -> "Dest":
         return Dest(self.host, str(PurePosixPath(self.path) / rel))

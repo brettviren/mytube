@@ -10,9 +10,9 @@ def lib(tmp_path):
     data = {
         "naming": {"lookup": False},
         "libraries": {
-            "movies": {"type": "movies", "dest": str(tmp_path / "lib/movies")},
-            "series": {"type": "series", "dest": str(tmp_path / "lib/series")},
-            "home": {"type": "videos", "dest": str(tmp_path / "lib/home")},
+            "movies": {"type": "movies", "path": str(tmp_path / "lib/movies")},
+            "series": {"type": "series", "path": str(tmp_path / "lib/series")},
+            "home": {"type": "videos", "path": str(tmp_path / "lib/home")},
         },
     }
     return Config.load(environ={"XDG_CONFIG_HOME": str(tmp_path)}, overrides=data)

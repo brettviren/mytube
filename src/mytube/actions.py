@@ -339,7 +339,7 @@ def transfer(items: list[Item], ctx: Context, library: str | None = None,
              dest: str | None = None, move: bool | None = None,
              rsync_args: list[str] | None = None, group: str | None = None,
              chmod: str | None = None) -> list[Item]:
-    """Copy items and sidecars into their library (local or host:path).
+    """Copy items and sidecars into their library (local or over ssh).
 
     A library's ``group`` (and optional ``chmod``) make the copies
     group-owned and group-writable, so a server process in that group
@@ -357,8 +357,9 @@ def transfer(items: list[Item], ctx: Context, library: str | None = None,
             if dest:
                 top = transfer_mod.Dest.parse(dest)
             else:
-                lib = ctx.config.library(library or ctx.config.library_for(it.kind))
-                top = transfer_mod.Dest.parse(lib["dest"])
+                name = library or ctx.config.library_for(it.kind)
+                lib = ctx.config.library(name)
+                top = ctx.config.library_dest(name)
         except KeyError as err:
             ctx.warn(f"not transferring {it.path.name}: {err.args[0]}")
             continue

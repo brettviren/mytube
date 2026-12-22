@@ -63,7 +63,7 @@ def test_transfer_shares_with_group(tmp_path, ctx):
     group = grp.getgrgid(os.getgid()).gr_name
     lib = tmp_path / "lib"
     lib.mkdir()
-    ctx.config.data["libraries"]["series"]["dest"] = str(lib)
+    ctx.config.data["libraries"]["series"]["path"] = str(lib)
     ctx.config.data["libraries"]["series"]["group"] = group
     src = touch(tmp_path / "in/ep.mkv", "x")
     os.chmod(src, 0o600)
@@ -76,3 +76,32 @@ def test_transfer_shares_with_group(tmp_path, ctx):
     assert (lib / "Show").stat().st_mode & 0o7777 == 0o2775
     assert (lib / "Show/Season 01").stat().st_mode & 0o7777 == 0o2775
     assert (lib / "Show/Season 01/ep.mkv").stat().st_mode & 0o777 == 0o664
+
+
+@pytest.mark.parametrize("host, local", [
+    (None, True), ("", True), ("localhost", True), ("yobox", True), ("YOBOX", True),
+    ("bv@yobox", True), ("yobox.example.org", True), ("hokum", False), ("yoboxen", False),
+])
+def test_is_local_host(host, local):
+    from mytube.transfer import is_local_host
+
+    assert is_local_host(host, environ={"MYTUBE_HOSTNAME": "yobox.lan"}) is local
+
+
+def test_library_dest_by_host(monkeypatch):
+    from mytube.config import Config
+
+    cfg = Config({"libraries": {
+        "m": {"type": "movies", "host": "yobox", "path": "/mnt/movies"},
+        "l": {"type": "videos", "path": "~/vids"},
+        "old": {"type": "series", "dest": "yobox:/x"},
+    }})
+    monkeypatch.setenv("MYTUBE_HOSTNAME", "hokum")
+    assert str(cfg.library_dest("m")) == "yobox:/mnt/movies"
+    assert cfg.library_dest("l") == Dest(None, os.path.expanduser("~/vids"))
+    monkeypatch.setenv("MYTUBE_HOSTNAME", "yobox")
+    assert cfg.library_dest("m") == Dest(None, "/mnt/movies")
+    with pytest.raises(KeyError, match="obsolete 'dest'"):
+        cfg.library_dest("old")
+    # ad hoc host:path specs (--dest, cookie push) follow the same rule
+    assert Dest.parse("yobox:/tmp/x") == Dest(None, "/tmp/x")

@@ -19,7 +19,7 @@ from . import actions, admin as admin_mod, pipeline as pipeline_mod, remote
 from .actions import Context, describe
 from .config import EXAMPLE, Config, default_path, redact
 from .media import collect
-from .transfer import Dest
+from .transfer import is_local_host
 
 CONTEXT = {"help_option_names": ["-h", "--help"]}
 
@@ -63,8 +63,8 @@ def items_from(args) -> list:
 
 
 def maybe_remote(host: str | None) -> None:
-    """If host is given, re-run this command line there and exit."""
-    if not host:
+    """If host is another machine, re-run this command line there and exit."""
+    if not host or is_local_host(host):
         return
     st = state()
     argv = remote.strip_option(st.argv, ("--on",))
@@ -460,11 +460,11 @@ def setup_library(names, apply):
     for n in names:
         try:
             lib = cfg.library(n)
+            dest = cfg.library_dest(n)
         except KeyError as err:
             raise click.ClickException(err.args[0]) from None
         if not lib.get("group"):
             raise click.ClickException(f"library {n!r} has no group set")
-        dest = Dest.parse(lib["dest"])
         cmd = admin_mod.setup_command(dest, lib["group"])
         where = f"on {dest.host}" if dest.host else "locally"
         click.echo(f"# library {n}: run as root {where}", err=True)
@@ -484,7 +484,11 @@ def libraries():
     for n, lib in cfg.libraries.items():
         mark = "*" if lib.get("default") else " "
         grp = f"  group={lib['group']}" if lib.get("group") else ""
-        click.echo(f"{mark}{n:16s} {lib.get('type', '?'):8s} {lib.get('dest', '?')}{grp}")
+        try:
+            where = str(cfg.library_dest(n))
+        except KeyError as err:
+            where = f"ERROR: {err.args[0]}"
+        click.echo(f"{mark}{n:16s} {lib.get('type', '?'):8s} {where}{grp}")
 
 
 @admin.command(context_settings=CONTEXT)

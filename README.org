@@ -28,6 +28,16 @@ Waterfox profiles (~~/.waterfox/<hash>.<name>~) are found by their
 Without ~--profile~ the profile with the most recently written cookies is
 used.  Set ~[cookies] browser~ and ~profile~ to make these the default.
 
+* Libraries and hosts
+
+Each library has a ~path~ on a ~host~.  mytube compares its own hostname
+(first component, case-insensitive; ~$MYTUBE_HOSTNAME~ overrides) with
+~host~: on that machine, or with no ~host~, the path is used directly;
+elsewhere it is reached with rsync over ssh.  So one config file can be
+synced to every account.  The same rule applies to ad hoc ~host:path~
+values (~--dest~, ~[cookies] push~), and ~--on HOST~ just runs locally
+when HOST is this machine.
+
 * Server permissions
 
 Do not log in as the ~jellyfin~ user.  Reach the server over ssh as your
@@ -37,7 +47,8 @@ Jellyfin can delete what mytube puts there:
 #+begin_src toml
 [libraries.movies]
 type = "movies"
-dest = "jellyfin:/srv/media/movies"
+host = "jellyfin"           # path is local when mytube runs on this host
+path = "/srv/media/movies"
 group = "jellyfin"          # files land group jellyfin, mode 664
 # chmod = "D2775,F664"      # the default with group
 #+end_src

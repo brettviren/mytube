@@ -19,6 +19,7 @@ import tomllib
 from pathlib import Path
 
 from .media import LIBRARY_TYPE
+from .transfer import Dest
 
 
 def xdg_dir(kind: str, environ=os.environ) -> Path:
@@ -94,30 +95,37 @@ video = "{date:%Y}/{date:%Y-%m-%d} {title}"
 browser = "firefox"
 # push = ["jellyfin:/home/me/.config/mytube/cookies.txt"]
 
-# Libraries: `dest` is a local directory or host:/path, reached over ssh
-# as your own user.  `type` is one of movies, series, videos, music.  The
-# first library of a type is the default for that type unless one sets
-# `default = true`.  With `group`, copies get that group and group write
-# (`chmod`, default "D2775,F664") so Jellyfin can delete them; prepare the
-# server once with `mytube admin setup-library <name> --apply`.
+# Libraries: `path` is a directory on `host`.  When mytube runs on `host`
+# (its hostname matches, ignoring any domain) or `host` is unset, `path`
+# is local; otherwise it is reached with rsync over ssh as your own user,
+# so the same config works on every machine.  `type` is one of movies,
+# series, videos, music.  The first library of a type is the default for
+# that type unless one sets `default = true`.  With `group`, copies get
+# that group and group write (`chmod`, default "D2775,F664") so Jellyfin
+# can delete them; prepare the server once with
+# `mytube admin setup-library <name> --apply`.
 [libraries.movies]
 type = "movies"
-dest = "jellyfin:/srv/media/movies"
+host = "jellyfin"
+path = "/srv/media/movies"
 group = "jellyfin"
 
 [libraries.series]
 type = "series"
-dest = "jellyfin:/srv/media/series"
+host = "jellyfin"
+path = "/srv/media/series"
 group = "jellyfin"
 
 [libraries.home]
 type = "videos"
-dest = "jellyfin:/srv/media/home-videos"
+host = "jellyfin"
+path = "/srv/media/home-videos"
 group = "jellyfin"
 
 [libraries.youtube]
 type = "videos"
-dest = "jellyfin:/srv/media/youtube"
+host = "jellyfin"
+path = "/srv/media/youtube"
 group = "jellyfin"
 
 # Pipelines: override built-in step options or define new pipelines.
@@ -258,9 +266,16 @@ class Config:
         except KeyError:
             known = ", ".join(self.libraries) or "none configured"
             raise KeyError(f"unknown library {name!r} (known: {known})") from None
-        if "dest" not in lib:
-            raise KeyError(f"library {name!r} has no dest")
+        if "dest" in lib:
+            raise KeyError(f"library {name!r} uses obsolete 'dest'; set 'host' and 'path' instead")
+        if "path" not in lib:
+            raise KeyError(f"library {name!r} has no path")
         return lib
+
+    def library_dest(self, name: str) -> Dest:
+        """Where a library lives: local, or remote when its host is another machine."""
+        lib = self.library(name)
+        return Dest.at(lib.get("host"), lib["path"])
 
     def library_for(self, kind: str) -> str:
         """Name of the default library for an item kind."""

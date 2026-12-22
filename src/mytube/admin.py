@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import cookies as cookies_mod
 from .config import Config
-from .transfer import Dest, check_dir, copy, run_on
+from .transfer import Dest, check_dir, copy, local_hostname, run_on
 
 
 @dataclass
@@ -38,7 +38,8 @@ def check_tools() -> list[Check]:
 
 
 def check_config(config: Config) -> list[Check]:
-    out = [Check("config file", config.path is not None,
+    out = [Check("hostname", True, f"{local_hostname()} (libraries on this host are local)"),
+           Check("config file", config.path is not None,
                  str(config.path) if config.path else "none; see `mytube admin config --init`")]
     for libtype in ("movies", "series", "videos"):
         try:
@@ -97,12 +98,13 @@ def check_sharing(dest: Dest, group: str) -> list[Check]:
 def check_libraries(config: Config) -> list[Check]:
     out = []
     for name, lib in config.libraries.items():
-        if "dest" not in lib:
-            out.append(Check(f"library {name}", False, "no dest"))
+        try:
+            dest = config.library_dest(name)
+        except KeyError as err:
+            out.append(Check(f"library {name}", False, err.args[0]))
             continue
-        dest = Dest.parse(lib["dest"])
         ok, msg = check_dir(dest)
-        out.append(Check(f"library {name}", ok, f"{lib.get('type', '?')} {lib['dest']}: {msg}"))
+        out.append(Check(f"library {name}", ok, f"{lib.get('type', '?')} {dest}: {msg}"))
         if ok and lib.get("group"):
             out += check_sharing(dest, lib["group"])
     return out
