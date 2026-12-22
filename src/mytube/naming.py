@@ -117,15 +117,22 @@ def video_date(path: Path, meta: dict | None = None) -> dt.date:
     return dt.date.fromtimestamp(path.stat().st_mtime)
 
 
+_LEADING_DATE = re.compile(
+    r"^\s*\d{4}[-_.]?\d{2}[-_.]?\d{2}(?:[ _T-]?\d{2}[.:-]?\d{2}(?:[.:-]?\d{2})?)?(?:[\s_.-]+|$)")
+
+
 def suggest_title(path: Path, info: dict | None = None) -> str:
-    """A cleaned-up title from the file name, or '' for camera-style names."""
+    """A cleaned-up title from the file name, or '' for camera-style names.
+
+    A leading date is dropped since the video template adds its own.
+    """
     from .classify import looks_like_camera
 
-    if looks_like_camera(path):
+    title = _LEADING_DATE.sub("", (info or {}).get("title") or path.stem)
+    if not title or looks_like_camera(Path(title)):
         return ""
-    title = (info or {}).get("title") or path.stem
-    title = re.sub(r"[._]+", " ", title)
-    return sanitize(title)
+    title = re.sub(r"[._]+", " ", title).strip()
+    return sanitize(title) if title else ""
 
 
 def video_relpath(title: str, date: dt.date, ext: str,

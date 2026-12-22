@@ -21,6 +21,13 @@ CAMERA_PATTERNS = [
     )
 ]
 
+# Names starting with a date are personal videos (guessit would take
+# "2019-07-04 Fireworks" for an episode of a daily show "Fireworks").
+LEADING_DATE = re.compile(r"^\d{4}[-_.]?\d{2}[-_.]?\d{2}(?!\d)")
+
+# yt-dlp's default naming ends with "[<11 character video id>]".
+YOUTUBE_ID = re.compile(r"\[([A-Za-z0-9_-]{11})\]$")
+
 # guessit keys that indicate a release (as opposed to a personal clip).
 RELEASE_KEYS = {
     "source", "screen_size", "video_codec", "audio_codec", "release_group",
@@ -64,13 +71,18 @@ def classify(path: Path, root: Path | None = None, use_probe: bool = True) -> tu
     """Return (kind, info) for a file.
 
     kind is one of movie, episode, video, audio, subtitle or unknown.
+    Camera-style names, names starting with a date and YouTube downloads
+    are videos; guessit decides between movie and episode otherwise.
     info holds the guessit result (and ffprobe data when consulted).
     """
     coarse = ext_kind(path)
     if coarse in (None, "audio", "subtitle"):
         return coarse or "unknown", {}
-    if looks_like_camera(path):
+    if looks_like_camera(path) or LEADING_DATE.match(path.stem):
         return "video", {"title": path.stem}
+    m = YOUTUBE_ID.search(path.stem)
+    if m:
+        return "video", {"title": path.stem, "youtube_id": m[1]}
     info = guess(path, root)
     if info.get("type") == "episode" and ("episode" in info or "date" in info):
         return "episode", info

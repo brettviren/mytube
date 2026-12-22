@@ -99,3 +99,13 @@ def test_video_pipeline_prompts(tmp_path, ctx):
     pipes = pipeline.pipelines(ctx.config)
     pipeline.run(pipes["video"], collect([str(tmp_path / "in")]), ctx)
     assert (tmp_path / "lib/home/2023/2023-12-25 Christmas morning.mp4").read_text() == "clip"
+
+
+def test_subtitles_off_with_empty_langs(tmp_path, ctx):
+    from mytube.actions import subtitles
+
+    touch(tmp_path / "The.Matrix.1999.1080p.mkv")
+    items = collect([str(tmp_path)])
+    items[0].kind = "movie"
+    subtitles(items, ctx, langs=[])
+    assert not any("search" in m for m in ctx.msgs)

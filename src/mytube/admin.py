@@ -89,7 +89,9 @@ def check_sharing(dest: Dest, group: str) -> list[Check]:
         Check("  group", dir_group == group, f"directory group {dir_group}, want {group}"),
         Check("  group write+setgid", bool(mode & 0o020 and mode & 0o2000), f"mode {mode:o}"),
         Check("  member of group", group in user_groups,
-              f"{'is' if group in user_groups else 'NOT'} in {group} ({' '.join(user_groups)})"),
+              f"is in {group}" if group in user_groups else
+              f"NOT in {group} ({' '.join(user_groups)}); if just added, log in again"
+              + (f" and close any ssh master: ssh -O exit {dest.host}" if dest.host else "")),
         Check("  default ACL", True, "present" if acl else
               "absent (optional; mytube fixes directories it creates)"),
     ]

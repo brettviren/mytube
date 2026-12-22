@@ -279,7 +279,11 @@ def subtitles(items: list[Item], ctx: Context, langs: list[str] | None = None,
               hearing_impaired: bool | None = None) -> list[Item]:
     """Download subtitles for movies and episodes and attach them."""
     cfg = ctx.config["subtitles"]
-    langs = _pick(langs, cfg, "langs") or ["en"]
+    langs = _pick(langs, cfg, "langs")
+    if langs is None:
+        langs = ["en"]
+    if not langs:  # langs = [] turns the step off
+        return items
     provider_configs = None  # secrets are resolved on first use
     for it in items:
         if it.path is None or it.kind not in ("movie", "episode"):

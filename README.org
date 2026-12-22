@@ -6,6 +6,8 @@ Get media files into [[https://jellyfin.org][Jellyfin]] libraries.
 subtitles, transfer), named pipelines built from them, and auto-detection
 that picks the right pipeline for the files or URLs given.
 
+Step-by-step guides are in [[file:docs/howtos/README.md][docs/howtos]].
+
 * Install
 
 #+begin_src shell

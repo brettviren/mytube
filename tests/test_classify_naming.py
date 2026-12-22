@@ -13,6 +13,9 @@ from mytube.classify import classify
     ("VID_20231225_100000.mp4", "video"),
     ("PXL_20240101_120000123.mp4", "video"),
     ("birthday party.mp4", "video"),
+    ("2019-07-04 Fireworks.mp4", "video"),
+    ("Me at the zoo [jNQXAC9IVRw].webm", "video"),
+    ("The.Daily.Show.2019.07.04.720p.mkv", "episode"),
     ("song.flac", "audio"),
     ("notes.txt", "unknown"),
 ])
@@ -58,3 +61,14 @@ def test_sidecar_relpath():
     rel = naming.sidecar_relpath(Path("/x/Old.Name.mkv"), PurePosixPath("New (2000)/New (2000).mkv"),
                                  Path("/x/Old.Name.en.forced.srt"))
     assert rel == PurePosixPath("New (2000)/New (2000).en.forced.srt")
+
+
+@pytest.mark.parametrize("name, title", [
+    ("2019-07-04 Fireworks.mp4", "Fireworks"),
+    ("20190704_Fireworks.mp4", "Fireworks"),
+    ("2019-07-04 18.30 Fireworks.mp4", "Fireworks"),
+    ("2019-07-04.mp4", ""),
+    ("1984 remembered.mp4", "1984 remembered"),
+])
+def test_suggest_title_drops_leading_date(name, title):
+    assert naming.suggest_title(Path(name)) == title
