@@ -313,9 +313,15 @@ def subtitles(items: list[Item], ctx: Context, langs: list[str] | None = None,
         except Exception as err:
             ctx.warn(f"subtitle search failed for {it.path.name}: {err}")
             continue
-        if not got:
-            ctx.warn(f"no subtitles found for {it.path.name}")
-        for s in got:
+        for name, problem in got.problems.items():
+            ctx.warn(f"{name}: {problem}")
+        if not got.files:
+            if got.candidates:
+                ctx.warn(f"found {got.candidates} subtitles for {it.path.name} "
+                         "but none could be downloaded")
+            else:
+                ctx.warn(f"no subtitles found for {it.path.name}")
+        for s in got.files:
             ctx.say(f"  + {s.name}")
             if s not in it.sidecars:
                 it.sidecars.append(s)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -48,28 +49,100 @@ def make_video(path: Path, kind: str | None = None, info: dict | None = None):
     return v
 
 
+@dataclass
+class Fetched:
+    """Outcome of a subtitle search for one video."""
+
+    files: list[Path] = field(default_factory=list)  # subtitle files written
+    candidates: int = 0                              # subtitles the providers offered
+    problems: dict[str, str] = field(default_factory=dict)  # provider -> what went wrong
+
+
+def explain(provider, err: Exception) -> str:
+    """A short reason for a provider's download failure.
+
+    OpenSubtitles.com answers an exhausted quota with HTTP 406, which
+    subliminal reports as a lost session, so ask the account directly.
+    """
+    from subliminal.exceptions import DownloadLimitExceeded
+
+    if isinstance(err, DownloadLimitExceeded):
+        return "download quota exceeded"
+    if hasattr(provider, "user_infos"):
+        try:
+            data = provider.user_infos().get("data") or {}
+        except Exception:
+            data = {}
+        if data.get("remaining_downloads", 1) <= 0:
+            msg = "download quota exceeded"
+            if data.get("downloads_count") is not None:
+                msg += f" ({data['downloads_count']} used)"
+            if data.get("reset_time_utc"):
+                msg += f", resets {data['reset_time_utc']}"
+            return msg
+    return f"{type(err).__name__}: {err}" if str(err) else type(err).__name__
+
+
+def _pool_class():
+    from subliminal.core import ProviderPool, ProviderResultStatus
+    from subliminal.exceptions import DiscardingError
+
+    class Pool(ProviderPool):
+        """A ProviderPool that remembers why each provider failed."""
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.problems: dict[str, str] = {}
+
+        def list_subtitles_provider(self, provider, video, languages):
+            res = super().list_subtitles_provider(provider, video, languages)
+            if res.status in (ProviderResultStatus.OUTAGE, ProviderResultStatus.FAILURE):
+                self.problems.setdefault(provider, "search failed")
+            return res
+
+        def download_subtitle(self, subtitle):
+            name = subtitle.provider_name
+            if name in self.discarded_providers:
+                return False
+            try:
+                self[name].download_subtitle(subtitle)
+            except Exception as err:
+                self.problems.setdefault(name, explain(self.initialized_providers.get(name), err))
+                if isinstance(err, DiscardingError):
+                    self._discard_provider(name)
+                else:
+                    self.failed_providers.add(name)
+                return False
+            return subtitle.is_valid()
+
+    return Pool
+
+
 def fetch(video: Path, langs=("en",), providers: list[str] | None = None,
           provider_configs: dict | None = None, hearing_impaired: bool = False,
-          kind: str | None = None, info: dict | None = None) -> list[Path]:
+          kind: str | None = None, info: dict | None = None) -> Fetched:
     """Download the best subtitle per language and save it beside video.
 
-    Returns the subtitle files written (``<stem>.<lang>.srt``).
+    Subtitles are written as ``<stem>.<lang>.srt``.  The result also
+    counts the candidates found and why any provider failed, so "none
+    exist" can be told apart from "none could be downloaded".
     """
     from babelfish import Language
-    from subliminal import download_best_subtitles, save_subtitles
+    from subliminal import save_subtitles
 
     _configure()
     v = make_video(video, kind, info)
     languages = {Language.fromietf(code) for code in langs}
-    kwargs = {}
-    if providers:
-        kwargs["providers"] = providers
-    if provider_configs:
-        kwargs["provider_configs"] = provider_configs
-    if hearing_impaired:
-        kwargs["hearing_impaired"] = True
+    result = Fetched()
+    with _pool_class()(providers=providers or None, provider_configs=provider_configs or {}) as pool:
+        candidates = pool.list_subtitles(v, languages - v.subtitle_languages)
+        result.candidates = len(candidates)
+        found = pool.download_best_subtitles(
+            candidates, v, languages,
+            subtitle_categories="hi,n" if hearing_impaired else "")
+        result.problems = dict(pool.problems)
     before = set(video.parent.iterdir())
-    found = download_best_subtitles({v}, languages, **kwargs)
-    save_subtitles(v, found.get(v, []))
+    save_subtitles(v, found)
     after = set(video.parent.iterdir())
-    return sorted(p for p in after - before if p.name.startswith(video.stem + "."))
+    result.files = sorted(p for p in after - before if p.name.startswith(video.stem + "."))
+    return result
