@@ -60,6 +60,55 @@ def copy(sources: list[Path], target: Dest, move: bool = False,
     return cmd
 
 
+DEFAULT_SHARED_CHMOD = "D2775,F664"
+
+_FIX_DIRS = (
+    'g=$1; shift; for d in "$@"; do '
+    'if [ -d "$d" ] && [ -O "$d" ]; then chgrp "$g" "$d" && chmod g+rwxs "$d"; fi; done'
+)
+
+
+def sharing_args(group: str | None, chmod: str | None = None) -> list[str]:
+    """rsync arguments making copied files owned by and writable for group.
+
+    Files land with group ``group`` (the copying user must be a member)
+    and, by default, mode 664 so that e.g. Jellyfin in that group can
+    manage them.
+    """
+    args = []
+    if group:
+        args.append(f"--chown=:{group}")
+    chmod = chmod or (DEFAULT_SHARED_CHMOD if group else None)
+    if chmod:
+        args.append(f"--chmod={chmod}")
+    return args
+
+
+def parent_dirs(top: Dest, rel: PurePosixPath) -> list[str]:
+    """Directories strictly below top on the way to rel, outermost first."""
+    parts = PurePosixPath(rel).parent.parts
+    return [top.join(PurePosixPath(*parts[:i])).path for i in range(1, len(parts) + 1)]
+
+
+def fix_dirs_command(host: str | None, dirs: list[str], group: str) -> list[str]:
+    """Command giving group write and setgid on dirs the user owns.
+
+    rsync's --mkpath creates missing directories with the umask rather
+    than --chmod, so a group could not delete files in them.  Dirs not
+    owned by the user (made by someone else) are left alone.
+    """
+    argv = ["sh", "-c", _FIX_DIRS, "sh", group, *dirs]
+    return ["ssh", host, shlex.join(argv)] if host else argv
+
+
+def fix_dirs(host: str | None, dirs: list[str], group: str, dry_run: bool = False) -> list[str]:
+    """Run fix_dirs_command; return the command."""
+    cmd = fix_dirs_command(host, dirs, group)
+    if not dry_run:
+        subprocess.run(cmd, check=True)
+    return cmd
+
+
 def run_on(host: str | None, argv: list[str], **kw) -> subprocess.CompletedProcess:
     """Run argv locally or, given host, on that host over ssh."""
     if host:

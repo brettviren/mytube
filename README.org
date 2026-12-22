@@ -20,7 +20,40 @@ for many videos, browser cookies:
 
 #+begin_src shell
 mytube admin cookies --browser firefox --push jellyfin:/home/me/.config/mytube/cookies.txt
+mytube admin cookies --browser waterfox --profile tv
 #+end_src
+
+Waterfox profiles (~~/.waterfox/<hash>.<name>~) are found by their
+~profiles.ini~ name, the ~<name>~ part, the directory name or a path.
+Without ~--profile~ the profile with the most recently written cookies is
+used.  Set ~[cookies] browser~ and ~profile~ to make these the default.
+
+* Server permissions
+
+Do not log in as the ~jellyfin~ user.  Reach the server over ssh as your
+own user, and share library directories with the ~jellyfin~ group so that
+Jellyfin can delete what mytube puts there:
+
+#+begin_src toml
+[libraries.movies]
+type = "movies"
+dest = "jellyfin:/srv/media/movies"
+group = "jellyfin"          # files land group jellyfin, mode 664
+# chmod = "D2775,F664"      # the default with group
+#+end_src
+
+#+begin_src shell
+mytube admin setup-library movies           # print the one-time root commands
+mytube admin setup-library movies --apply   # run them via ssh + sudo
+mytube admin check                          # verify group, setgid, membership
+#+end_src
+
+The setup gives the group ownership and write access to the library,
+sets setgid on directories, adds a default ACL and adds you to the
+group (log in again for it to take effect).  On each transfer mytube
+copies with ~--chown=:<group> --chmod=<chmod>~ and then makes the
+directories it created group-writable.  rsync otherwise creates them
+under your umask, and Jellyfin could not delete files inside them.
 
 * Secrets
 

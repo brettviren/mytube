@@ -337,32 +337,54 @@ def default_relpath(it: Item) -> PurePosixPath:
 @action
 def transfer(items: list[Item], ctx: Context, library: str | None = None,
              dest: str | None = None, move: bool | None = None,
-             rsync_args: list[str] | None = None) -> list[Item]:
-    """Copy items and sidecars into their library (local or host:path)."""
+             rsync_args: list[str] | None = None, group: str | None = None,
+             chmod: str | None = None) -> list[Item]:
+    """Copy items and sidecars into their library (local or host:path).
+
+    A library's ``group`` (and optional ``chmod``) make the copies
+    group-owned and group-writable, so a server process in that group
+    (Jellyfin) can delete them.
+    """
     cfg = ctx.config["transfer"]
     move = bool(_pick(move, cfg, "move"))
     extra = _pick(rsync_args, cfg, "rsync_args") or []
+    made: dict[tuple[str | None, str], list[str]] = {}
     for it in items:
         if it.path is None or it.kind in (None, "unknown", "subtitle"):
             continue
         try:
+            lib = {}
             if dest:
                 top = transfer_mod.Dest.parse(dest)
             else:
-                lib = library or ctx.config.library_for(it.kind)
-                top = transfer_mod.Dest.parse(ctx.config.library(lib)["dest"])
+                lib = ctx.config.library(library or ctx.config.library_for(it.kind))
+                top = transfer_mod.Dest.parse(lib["dest"])
         except KeyError as err:
             ctx.warn(f"not transferring {it.path.name}: {err.args[0]}")
             continue
+        grp = group or lib.get("group")
+        args = extra + transfer_mod.sharing_args(grp, chmod or lib.get("chmod"))
         rel = it.relpath or default_relpath(it)
         files = [(it.path, rel)] + [(sc, naming.sidecar_relpath(it.path, rel, sc)) for sc in it.sidecars]
         for src, srel in files:
             target = top.join(srel)
             ctx.act(f"transfer {src.name} -> {target}")
             try:
-                transfer_mod.copy([src], target, move, extra, into=False, dry_run=ctx.dry_run)
+                transfer_mod.copy([src], target, move, args, into=False, dry_run=ctx.dry_run)
             except Exception as err:
                 ctx.warn(f"transfer failed: {err}")
                 break
+        if grp:
+            dirs = made.setdefault((top.host, grp), [])
+            dirs += [d for d in transfer_mod.parent_dirs(top, rel) if d not in dirs]
         it.info["dest"] = str(top.join(rel))
+    for (host, grp), dirs in made.items():
+        if not dirs:
+            continue
+        ctx.act(f"give group {grp} write access to {len(dirs)} director{'y' if len(dirs) == 1 else 'ies'}"
+                + (f" on {host}" if host else ""))
+        try:
+            transfer_mod.fix_dirs(host, dirs, grp, dry_run=ctx.dry_run)
+        except Exception as err:
+            ctx.warn(f"fixing directory permissions failed: {err}")
     return items

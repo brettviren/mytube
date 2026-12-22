@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import datetime as dt
 import importlib.metadata
+import shlex
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import cookies as cookies_mod
 from .config import Config
-from .transfer import Dest, check_dir, copy
+from .transfer import Dest, check_dir, copy, run_on
 
 
 @dataclass
@@ -66,23 +67,87 @@ def check_cookies(path: Path | None, max_age_days: int = 30) -> list[Check]:
     return out
 
 
+_SHARING_PROBE = (
+    'stat -c "%G %a" "$1" && id -nG && '
+    '{ getfacl -p "$1" 2>/dev/null | grep -c "^default:group:" || true; }'
+)
+
+
+def check_sharing(dest: Dest, group: str) -> list[Check]:
+    """Check that a library directory lets group manage what lands in it."""
+    res = run_on(dest.host, ["sh", "-c", _SHARING_PROBE, "sh", dest.path],
+                 capture_output=True, text=True, timeout=20)
+    lines = res.stdout.split("\n")
+    if res.returncode != 0 or len(lines) < 3:
+        return [Check("  sharing", False, (res.stderr or "probe failed").strip())]
+    dir_group, mode = lines[0].split()
+    mode = int(mode, 8)
+    user_groups = lines[1].split()
+    acl = lines[2].strip() not in ("", "0")
+    return [
+        Check("  group", dir_group == group, f"directory group {dir_group}, want {group}"),
+        Check("  group write+setgid", bool(mode & 0o020 and mode & 0o2000), f"mode {mode:o}"),
+        Check("  member of group", group in user_groups,
+              f"{'is' if group in user_groups else 'NOT'} in {group} ({' '.join(user_groups)})"),
+        Check("  default ACL", True, "present" if acl else
+              "absent (optional; mytube fixes directories it creates)"),
+    ]
+
+
 def check_libraries(config: Config) -> list[Check]:
     out = []
     for name, lib in config.libraries.items():
         if "dest" not in lib:
             out.append(Check(f"library {name}", False, "no dest"))
             continue
-        ok, msg = check_dir(Dest.parse(lib["dest"]))
+        dest = Dest.parse(lib["dest"])
+        ok, msg = check_dir(dest)
         out.append(Check(f"library {name}", ok, f"{lib.get('type', '?')} {lib['dest']}: {msg}"))
+        if ok and lib.get("group"):
+            out += check_sharing(dest, lib["group"])
     return out
+
+
+def setup_script(path: str, group: str) -> str:
+    """Shell script (run as root) sharing a library directory with group.
+
+    Existing content gets the group and group write; directories get
+    setgid so new entries inherit the group; a default ACL (when
+    setfacl exists) keeps new entries group-writable whatever the
+    creator's umask.  The invoking sudo user joins the group.
+    """
+    q = shlex.quote(path)
+    g = shlex.quote(group)
+    return "\n".join([
+        "set -e",
+        f"mkdir -p {q}",
+        f"chgrp -R {g} {q}",
+        f"chmod -R g+rwX {q}",
+        f"find {q} -type d -exec chmod g+s {{}} +",
+        f"if command -v setfacl >/dev/null; then setfacl -R -m g:{g}:rwX -m d:g:{g}:rwX {q}; "
+        f"else echo 'setfacl not found; skipping default ACL' >&2; fi",
+        f'if [ -n "$SUDO_USER" ]; then usermod -aG {g} "$SUDO_USER"; fi',
+    ])
+
+
+def setup_command(dest: Dest, group: str) -> list[str]:
+    script = setup_script(dest.path, group)
+    argv = ["sudo", "sh", "-c", script]
+    return ["ssh", "-t", dest.host, shlex.join(argv)] if dest.host else argv
 
 
 def make_cookies(browser: str, output: Path, profile: str | None = None,
                  domains=cookies_mod.DEFAULT_DOMAINS) -> dict:
-    """Export browser cookies to output and return a summary."""
-    jar = cookies_mod.extract(browser, profile or None, domains)
+    """Export browser cookies to output and return a summary.
+
+    The summary's "source" names the browser and profile read.
+    """
+    name, prof = cookies_mod.resolve_browser(browser, profile or None)
+    jar = cookies_mod.extract(name, prof, domains)
     cookies_mod.save(jar, output)
-    return cookies_mod.summarize(jar)
+    info = cookies_mod.summarize(jar)
+    info["source"] = f"{browser} {prof}" if prof else browser
+    return info
 
 
 def push_cookies(path: Path, dests: list[str], dry_run: bool = False) -> list[list[str]]:

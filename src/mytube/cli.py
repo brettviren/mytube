@@ -19,6 +19,7 @@ from . import actions, admin as admin_mod, pipeline as pipeline_mod, remote
 from .actions import Context, describe
 from .config import EXAMPLE, Config, default_path, redact
 from .media import collect
+from .transfer import Dest
 
 CONTEXT = {"help_option_names": ["-h", "--help"]}
 
@@ -367,8 +368,8 @@ def admin():
 
 
 @admin.command(context_settings=CONTEXT)
-@click.option("-b", "--browser", help="Browser to read cookies from [default: from config].")
-@click.option("-p", "--profile", help="Browser profile name or path.")
+@click.option("-b", "--browser", help="Browser to read cookies from, e.g. firefox, waterfox, chrome [default: from config].")
+@click.option("-p", "--profile", help="Browser profile name or path [default: most recently used].")
 @click.option("--domain", "domains", multiple=True, help="Keep cookies of this domain (repeatable).")
 @click.option("-o", "--output", type=click.Path(dir_okay=False), help="Cookies file [default: download.cookies].")
 @click.option("--push", "pushes", multiple=True, metavar="HOST:PATH",
@@ -395,6 +396,7 @@ def cookies(browser, profile, domains, output, pushes, no_push, dry_run):
                                           list(domains) or cfg.get("domains"))
         except Exception as err:
             raise click.ClickException(f"cookie export failed: {err}") from None
+        click.echo(f"read {info['source']}", err=True)
         click.echo(f"wrote {info['count']} cookies to {out}"
                    f" ({'logged in' if info['logged_in'] else 'NOT logged in'})", err=True)
     targets = [] if no_push else (list(pushes) or cfg.get("push", []))
@@ -441,6 +443,38 @@ def config(init):
     click.echo(json.dumps(redact(st.config.data), indent=2, default=str))
 
 
+@admin.command("setup-library", context_settings=CONTEXT, no_args_is_help=True)
+@click.option("--apply", is_flag=True, help="Run the commands (with sudo, over ssh if remote).")
+@click.argument("names", nargs=-1, required=True, metavar="LIBRARY...")
+def setup_library(names, apply):
+    """Share library directories with their configured group.
+
+    For each library with a `group` (e.g. jellyfin) print, or with
+    --apply run, the one-time root commands that give that group write
+    access to the library: group ownership, setgid directories, a
+    default ACL, and membership of the sudo user in the group.  Copies
+    made by mytube then remain deletable from the Jellyfin UI without
+    logging in as the jellyfin user.
+    """
+    cfg = state().config
+    for n in names:
+        try:
+            lib = cfg.library(n)
+        except KeyError as err:
+            raise click.ClickException(err.args[0]) from None
+        if not lib.get("group"):
+            raise click.ClickException(f"library {n!r} has no group set")
+        dest = Dest.parse(lib["dest"])
+        cmd = admin_mod.setup_command(dest, lib["group"])
+        where = f"on {dest.host}" if dest.host else "locally"
+        click.echo(f"# library {n}: run as root {where}", err=True)
+        click.echo(admin_mod.setup_script(dest.path, lib["group"]))
+        if apply and not state().dry_run:
+            res = subprocess.run(cmd)
+            if res.returncode:
+                raise click.ClickException(f"setup of {n} failed ({res.returncode})")
+
+
 @admin.command(context_settings=CONTEXT)
 def libraries():
     """List configured libraries."""
@@ -449,7 +483,8 @@ def libraries():
         click.echo("no libraries configured; see `mytube admin config --init`", err=True)
     for n, lib in cfg.libraries.items():
         mark = "*" if lib.get("default") else " "
-        click.echo(f"{mark}{n:16s} {lib.get('type', '?'):8s} {lib.get('dest', '?')}")
+        grp = f"  group={lib['group']}" if lib.get("group") else ""
+        click.echo(f"{mark}{n:16s} {lib.get('type', '?'):8s} {lib.get('dest', '?')}{grp}")
 
 
 @admin.command(context_settings=CONTEXT)

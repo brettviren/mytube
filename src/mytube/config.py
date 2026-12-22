@@ -94,24 +94,31 @@ video = "{date:%Y}/{date:%Y-%m-%d} {title}"
 browser = "firefox"
 # push = ["jellyfin:/home/me/.config/mytube/cookies.txt"]
 
-# Libraries: `dest` is a local directory or host:/path.  `type` is one of
-# movies, series, videos, music.  The first library of a type is the
-# default for that type unless one sets `default = true`.
+# Libraries: `dest` is a local directory or host:/path, reached over ssh
+# as your own user.  `type` is one of movies, series, videos, music.  The
+# first library of a type is the default for that type unless one sets
+# `default = true`.  With `group`, copies get that group and group write
+# (`chmod`, default "D2775,F664") so Jellyfin can delete them; prepare the
+# server once with `mytube admin setup-library <name> --apply`.
 [libraries.movies]
 type = "movies"
 dest = "jellyfin:/srv/media/movies"
+group = "jellyfin"
 
 [libraries.series]
 type = "series"
 dest = "jellyfin:/srv/media/series"
+group = "jellyfin"
 
 [libraries.home]
 type = "videos"
 dest = "jellyfin:/srv/media/home-videos"
+group = "jellyfin"
 
 [libraries.youtube]
 type = "videos"
 dest = "jellyfin:/srv/media/youtube"
+group = "jellyfin"
 
 # Pipelines: override built-in step options or define new pipelines.
 [pipelines.youtube.transfer]
