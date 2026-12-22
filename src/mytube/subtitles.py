@@ -56,6 +56,24 @@ class Fetched:
     files: list[Path] = field(default_factory=list)  # subtitle files written
     candidates: int = 0                              # subtitles the providers offered
     problems: dict[str, str] = field(default_factory=dict)  # provider -> what went wrong
+    skipped: dict[str, str] = field(default_factory=dict)   # provider -> why it did not apply
+    embedded: list[str] = field(default_factory=list)       # requested langs inside the video
+
+
+def reason(err: Exception) -> str:
+    """A short, human reason for a provider error."""
+    import requests
+
+    if isinstance(err, requests.Timeout):
+        return "timed out"
+    if isinstance(err, requests.ConnectionError):
+        from urllib.parse import urlparse
+
+        host = urlparse(err.request.url).hostname if err.request is not None else None
+        return f"cannot reach {host}" if host else "cannot connect"
+    if isinstance(err, requests.HTTPError) and err.response is not None:
+        return f"HTTP {err.response.status_code} {err.response.reason}".rstrip()
+    return f"{type(err).__name__}: {err}" if str(err) else type(err).__name__
 
 
 def explain(provider, err: Exception) -> str:
@@ -80,25 +98,42 @@ def explain(provider, err: Exception) -> str:
             if data.get("reset_time_utc"):
                 msg += f", resets {data['reset_time_utc']}"
             return msg
-    return f"{type(err).__name__}: {err}" if str(err) else type(err).__name__
+    return reason(err)
 
 
 def _pool_class():
-    from subliminal.core import ProviderPool, ProviderResultStatus
+    from subliminal.core import ProviderPool, ProviderResult, ProviderResultStatus
+    from subliminal.extensions import provider_manager
     from subliminal.exceptions import DiscardingError
 
     class Pool(ProviderPool):
-        """A ProviderPool that remembers why each provider failed."""
+        """A ProviderPool that remembers why each provider failed or was skipped."""
 
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             self.problems: dict[str, str] = {}
+            self.skipped: dict[str, str] = {}
 
         def list_subtitles_provider(self, provider, video, languages):
-            res = super().list_subtitles_provider(provider, video, languages)
-            if res.status in (ProviderResultStatus.OUTAGE, ProviderResultStatus.FAILURE):
-                self.problems.setdefault(provider, "search failed")
-            return res
+            languages = set(languages)
+            plugin = provider_manager[provider].plugin
+            status = None
+            if not plugin.check(video):
+                self.skipped[provider] = "does not cover this kind of video"
+                status = ProviderResultStatus.UNSUPPORTED_VIDEO
+            elif not (offered := plugin.check_languages(languages)):
+                self.skipped[provider] = "offers none of the languages"
+                status = ProviderResultStatus.UNSUPPORTED_LANGUAGES
+            else:
+                try:
+                    found = self[provider].list_subtitles(video, offered)
+                except Exception as err:
+                    self.problems.setdefault(provider, f"search failed: {reason(err)}")
+                    status = (ProviderResultStatus.OUTAGE if isinstance(err, DiscardingError)
+                              else ProviderResultStatus.FAILURE)
+                else:
+                    return ProviderResult(provider, video, languages, subtitles=found)
+            return ProviderResult(provider, video, languages, status=status)
 
         def download_subtitle(self, subtitle):
             name = subtitle.provider_name
@@ -120,27 +155,36 @@ def _pool_class():
 
 def fetch(video: Path, langs=("en",), providers: list[str] | None = None,
           provider_configs: dict | None = None, hearing_impaired: bool = False,
-          kind: str | None = None, info: dict | None = None) -> Fetched:
+          kind: str | None = None, info: dict | None = None,
+          skip_embedded: bool = True) -> Fetched:
     """Download the best subtitle per language and save it beside video.
 
     Subtitles are written as ``<stem>.<lang>.srt``.  The result also
     counts the candidates found and why any provider failed, so "none
-    exist" can be told apart from "none could be downloaded".
+    exist" can be told apart from "none could be downloaded".  Languages
+    the video already carries as embedded tracks are not searched unless
+    skip_embedded is false.
     """
     from babelfish import Language
     from subliminal import save_subtitles
 
     _configure()
     v = make_video(video, kind, info)
-    languages = {Language.fromietf(code) for code in langs}
-    result = Fetched()
+    wanted = {code: Language.fromietf(code) for code in langs}
+    result = Fetched(embedded=[c for c, lang in wanted.items() if lang in v.subtitle_languages])
+    languages = set(wanted.values())
+    if skip_embedded:
+        languages -= v.subtitle_languages
+    if not languages:
+        return result
     with _pool_class()(providers=providers or None, provider_configs=provider_configs or {}) as pool:
-        candidates = pool.list_subtitles(v, languages - v.subtitle_languages)
+        candidates = pool.list_subtitles(v, languages)
         result.candidates = len(candidates)
         found = pool.download_best_subtitles(
             candidates, v, languages,
             subtitle_categories="hi,n" if hearing_impaired else "")
         result.problems = dict(pool.problems)
+        result.skipped = dict(pool.skipped)
     before = set(video.parent.iterdir())
     save_subtitles(v, found)
     after = set(video.parent.iterdir())

@@ -3,7 +3,7 @@ from subliminal.exceptions import DownloadLimitExceeded
 from subliminal.providers.opensubtitlescom import NoSession
 from subliminal.subtitle import Subtitle
 
-from mytube.subtitles import _pool_class, explain
+from mytube.subtitles import _pool_class, explain, reason
 
 
 class FakeSubtitle(Subtitle):
@@ -67,3 +67,23 @@ def test_explain_quota_from_account():
 
 def test_explain_no_quota_problem():
     assert explain(AccountProvider({"remaining_downloads": 5}), NoSession()) == "NoSession"
+
+
+def test_unsupported_languages_recorded():
+    from subliminal.providers.podnapisi import PodnapisiProvider
+    from subliminal.video import Movie
+
+    klingon = Language("tlh")
+    assert klingon not in PodnapisiProvider.languages
+    pool = _pool_class()(providers=["podnapisi"])
+    assert pool.list_subtitles(Movie("x.mkv", "X", year=2000), {klingon}) == []
+    assert pool.skipped == {"podnapisi": "offers none of the languages"}
+    assert pool.problems == {}
+
+
+def test_reason_names_unreachable_host():
+    import requests
+
+    req = requests.Request("GET", "https://www.example.invalid/x").prepare()
+    assert reason(requests.ConnectionError("dns", request=req)) == \
+        "cannot reach www.example.invalid"

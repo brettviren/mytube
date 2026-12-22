@@ -309,10 +309,16 @@ def subtitles(items: list[Item], ctx: Context, langs: list[str] | None = None,
                 it.path, langs, _pick(providers, cfg, "providers") or None,
                 provider_configs or None,
                 bool(_pick(hearing_impaired, cfg, "hearing_impaired")),
-                kind=it.kind, info=it.info)
+                kind=it.kind, info=it.info, skip_embedded=skip_existing)
         except Exception as err:
             ctx.warn(f"subtitle search failed for {it.path.name}: {err}")
             continue
+        if skip_existing and got.embedded and set(got.embedded) >= set(langs):
+            ctx.say(f"{','.join(got.embedded)} subtitles embedded in {it.path.name}; "
+                    "--force to search anyway")
+            continue
+        if got.embedded:
+            ctx.say(f"{','.join(got.embedded)} subtitles embedded in {it.path.name}")
         for name, problem in got.problems.items():
             ctx.warn(f"{name}: {problem}")
         if not got.files:
@@ -321,6 +327,8 @@ def subtitles(items: list[Item], ctx: Context, langs: list[str] | None = None,
                          "but none could be downloaded")
             else:
                 ctx.warn(f"no subtitles found for {it.path.name}")
+            for name, why in got.skipped.items():
+                ctx.say(f"  {name} skipped: {why}")
         for s in got.files:
             ctx.say(f"  + {s.name}")
             if s not in it.sidecars:
