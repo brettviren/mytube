@@ -42,6 +42,7 @@ Use `git` freely to commit work locally as logical units are completed. Never pu
 - `pipeline.py` — built-in pipelines, config-defined pipelines, `-O step.key=value` overrides, auto `detect`.
 - `plan.py` — `mytube plan`/`apply`: editable TOML plan of per-file kind/library/name, checked as a whole before any transfer.
 - `admin.py` — checks and cookie export/push.
+- `completers.py` — `shell_complete` functions for the CLI's parameters; silent and free of side effects.
 - `cli.py` — Click only: `mytube [FILES]` (routes to `auto`), `do`, `run` (dynamic, one command per pipeline), `admin`. `--on HOST` re-runs the command line over ssh.
 
 A new atomic action is a function in `actions.py` decorated with `@action`, plus a `do` command in `cli.py`; it is then usable as a pipeline step.

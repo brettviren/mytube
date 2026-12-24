@@ -13,11 +13,13 @@ import subprocess
 import sys
 import tomllib
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 import click
+from click.shell_completion import CompletionItem
 
-from . import actions, admin as admin_mod, pipeline as pipeline_mod, plan as plan_mod, remote
+from . import actions, admin as admin_mod, completers, pipeline as pipeline_mod, plan as plan_mod, remote
 from .actions import Context, describe
 from .completions import add_completions
 from .config import EXAMPLE, Config, default_path, redact
@@ -107,23 +109,27 @@ def global_options(f):
         click.option("-y", "--yes", is_flag=True, expose_value=False, callback=_set_state("yes"),
                      help="Never prompt; accept suggested values."),
         click.option("--on", metavar="HOST", expose_value=False, callback=_set_state("host"),
+                     shell_complete=completers.complete_host,
                      help="Run on HOST via ssh (paths are remote; ignored if HOST is this machine)."),
     ]):
         f = opt(f)
     return f
 
 
-def as_option(f):
-    return click.option("-a", "--as", "as_kind", metavar="KIND",
+def as_option(f, complete=completers.complete_kind):
+    return click.option("-a", "--as", "as_kind", metavar="KIND", shell_complete=complete,
                         help="Force the kind: movie, series, video (or a pipeline name).")(f)
 
 
 def pipeline_options(f):
     for opt in reversed([
         click.option("-O", "--option", "options", multiple=True, metavar="STEP.KEY=VALUE",
+                     shell_complete=completers.complete_step_option,
                      help="Set an option of a pipeline step, e.g. transfer.move=true."),
-        click.option("-L", "--library", help="Library to transfer into (see admin libraries)."),
-        click.option("--dest", metavar="DIR|HOST:DIR", help="Transfer into this directory instead of a library."),
+        click.option("-L", "--library", shell_complete=completers.complete_library,
+                     help="Library to transfer into (see admin libraries)."),
+        click.option("--dest", metavar="DIR|HOST:DIR", shell_complete=completers.complete_dir,
+                     help="Transfer into this directory instead of a library."),
         click.option("--title", help="Title for home videos (skips the prompt)."),
         click.option("--lookup/--no-lookup", default=None, help="Look up canonical titles online."),
         click.option("--move", is_flag=True, default=None, help="Remove local files after transfer."),
@@ -175,6 +181,10 @@ class AutoGroup(click.Group):
             return "auto", self.commands["auto"], args
         return super().resolve_command(ctx, args)
 
+    def shell_complete(self, ctx, incomplete):
+        # What starts no command may be a file for ``auto``.
+        return super().shell_complete(ctx, incomplete) or [CompletionItem(incomplete, type="file")]
+
 
 @click.group(cls=AutoGroup, context_settings={**CONTEXT, "ignore_unknown_options": True},
              no_args_is_help=True)
@@ -194,10 +204,11 @@ add_completions(cli, "mytube")
 
 
 @cli.command(context_settings=CONTEXT, no_args_is_help=True)
-@as_option
+@partial(as_option, complete=completers.complete_kind_or_pipeline)
 @pipeline_options
 @global_options
-@click.argument("paths", nargs=-1, required=True, metavar="FILES|URLS...")
+@click.argument("paths", nargs=-1, required=True, metavar="FILES|URLS...",
+                shell_complete=completers.complete_file)
 def auto(paths, as_kind, options, **shortcuts):
     """Detect and run the right pipeline(s) for FILES or URLS.
 
@@ -229,11 +240,13 @@ def auto(paths, as_kind, options, **shortcuts):
 @click.option("--lookup/--no-lookup", default=None, help="Look up canonical titles online.")
 @click.option("--move", is_flag=True, help="Plan to move files (default: copy).")
 @click.option("-l", "--subtitles", "langs", multiple=True, metavar="LANG",
+              shell_complete=completers.complete_language,
               help="Plan to fetch subtitles in LANG (repeatable).")
 @click.option("-o", "--output", type=click.Path(dir_okay=False, writable=True),
               help="Write the plan here [default: stdout].")
 @global_options
-@click.argument("paths", nargs=-1, required=True, metavar="FILES|DIRS...")
+@click.argument("paths", nargs=-1, required=True, metavar="FILES|DIRS...",
+                shell_complete=completers.complete_file)
 def plan(paths, as_kind, lookup, move, langs, output):
     """Write an editable plan of where each file would go.
 
@@ -256,6 +269,7 @@ def plan(paths, as_kind, lookup, move, langs, output):
 @cli.command(context_settings=CONTEXT, no_args_is_help=True)
 @click.option("--move/--copy", default=None, help="Override the plan's move setting.")
 @click.option("-l", "--subtitles", "langs", multiple=True, metavar="LANG",
+              shell_complete=completers.complete_language,
               help="Override the plan's subtitle languages (repeatable).")
 @click.option("--no-subtitles", is_flag=True, help="Do not fetch subtitles.")
 @global_options
@@ -287,7 +301,8 @@ def _pipeline_command(pipe: pipeline_mod.Pipeline) -> click.Command:
                    short_help=pipe.help)
     @pipeline_options
     @global_options
-    @click.argument("paths", nargs=-1, required=True, metavar="FILES|URLS...")
+    @click.argument("paths", nargs=-1, required=True, metavar="FILES|URLS...",
+                    shell_complete=completers.complete_file)
     def cmd(paths, options, **shortcuts):
         maybe_remote()
         run_pipeline(state().context(), pipe, items_from(paths), options, **shortcuts)
@@ -300,8 +315,12 @@ class PipelineGroup(click.Group):
         st = cctx.find_object(State) or State()
         try:
             return pipeline_mod.pipelines(st.config)
-        except ValueError as err:
-            raise click.ClickException(str(err)) from None
+        except Exception as err:
+            if cctx.resilient_parsing:  # a traceback would garble the command line being typed
+                return {}
+            if isinstance(err, ValueError):
+                raise click.ClickException(str(err)) from None
+            raise
 
     def list_commands(self, cctx):
         return sorted(self._pipes(cctx))
@@ -337,7 +356,8 @@ def _do(steps: list[tuple[str, dict]], paths, dry_run: bool = False):
 @as_option
 @click.option("--no-probe", is_flag=True, help="Do not consult ffprobe metadata.")
 @global_options
-@click.argument("paths", nargs=-1, required=True, metavar="FILES...")
+@click.argument("paths", nargs=-1, required=True, metavar="FILES...",
+                shell_complete=completers.complete_file)
 def classify(paths, as_kind, no_probe):
     """Determine the library type of each file."""
     maybe_remote()
@@ -361,7 +381,8 @@ def naming_options(f):
 @do_.command(context_settings=CONTEXT, no_args_is_help=True)
 @naming_options
 @global_options
-@click.argument("paths", nargs=-1, required=True, metavar="FILES|DIRS...")
+@click.argument("paths", nargs=-1, required=True, metavar="FILES|DIRS...",
+                shell_complete=completers.complete_file)
 def name(paths, as_kind, lookup, title, date, force):
     """Determine better (Jellyfin) names for files or a directory tree."""
     maybe_remote()
@@ -375,7 +396,8 @@ def name(paths, as_kind, lookup, title, date, force):
 @click.option("--into", type=click.Path(file_okay=False),
               help="Directory to place renamed files under [default: beside the input].")
 @global_options
-@click.argument("paths", nargs=-1, required=True, metavar="FILES|DIRS...")
+@click.argument("paths", nargs=-1, required=True, metavar="FILES|DIRS...",
+                shell_complete=completers.complete_file)
 def rename(paths, as_kind, lookup, title, date, force, into):
     """Rename files (and their subtitles) to their better names."""
     maybe_remote()
@@ -388,7 +410,8 @@ def rename(paths, as_kind, lookup, title, date, force, into):
 @click.option("-d", "--dir", type=click.Path(file_okay=False), help="Download directory.")
 @click.option("--cookies", type=click.Path(dir_okay=False), help="Cookies file for yt-dlp.")
 @click.option("-f", "--format", help="yt-dlp format selection.")
-@click.option("-l", "--sub-lang", "sub_langs", multiple=True, help="Subtitle language (repeatable) [default: en].")
+@click.option("-l", "--sub-lang", "sub_langs", multiple=True,
+              shell_complete=completers.complete_language, help="Subtitle language (repeatable) [default: en].")
 @click.option("--no-subs", is_flag=True, help="Do not download subtitles.")
 @global_options
 @click.argument("urls", nargs=-1, required=True, metavar="URLS...")
@@ -404,10 +427,12 @@ def download(urls, dir, cookies, format, sub_langs, no_subs):
 
 @do_.command(context_settings=CONTEXT, no_args_is_help=True)
 @as_option
-@click.option("-l", "--lang", "langs", multiple=True, help="Subtitle language (repeatable) [default: en].")
+@click.option("-l", "--lang", "langs", multiple=True,
+              shell_complete=completers.complete_language, help="Subtitle language (repeatable) [default: en].")
 @click.option("--force", is_flag=True, help="Search even if subtitles exist.")
 @global_options
-@click.argument("paths", nargs=-1, required=True, metavar="FILES|DIRS...")
+@click.argument("paths", nargs=-1, required=True, metavar="FILES|DIRS...",
+                shell_complete=completers.complete_file)
 def subtitles(paths, as_kind, langs, force):
     """Download subtitles for movies and episodes, named to match."""
     maybe_remote()
@@ -421,11 +446,14 @@ def subtitles(paths, as_kind, langs, force):
 
 @do_.command(context_settings=CONTEXT, no_args_is_help=True)
 @as_option
-@click.option("-L", "--library", help="Library to transfer into [default: by kind].")
-@click.option("--dest", metavar="DIR|HOST:DIR", help="Transfer into this directory instead of a library.")
+@click.option("-L", "--library", shell_complete=completers.complete_library,
+              help="Library to transfer into [default: by kind].")
+@click.option("--dest", metavar="DIR|HOST:DIR", shell_complete=completers.complete_dir,
+              help="Transfer into this directory instead of a library.")
 @click.option("--move", is_flag=True, default=None, help="Remove local files after transfer.")
 @global_options
-@click.argument("paths", nargs=-1, required=True, metavar="FILES|DIRS...")
+@click.argument("paths", nargs=-1, required=True, metavar="FILES|DIRS...",
+                shell_complete=completers.complete_file)
 def transfer(paths, as_kind, library, dest, move):
     """Copy files and subtitles into a (local or remote) library.
 
@@ -450,11 +478,15 @@ def admin():
 
 
 @admin.command(context_settings=CONTEXT)
-@click.option("-b", "--browser", help="Browser to read cookies from, e.g. firefox, waterfox, chrome [default: from config].")
-@click.option("-p", "--profile", help="Browser profile name or path [default: most recently used].")
-@click.option("--domain", "domains", multiple=True, help="Keep cookies of this domain (repeatable).")
+@click.option("-b", "--browser", shell_complete=completers.complete_browser,
+              help="Browser to read cookies from, e.g. firefox, waterfox, chrome [default: from config].")
+@click.option("-p", "--profile", shell_complete=completers.complete_profile,
+              help="Browser profile name or path [default: most recently used].")
+@click.option("--domain", "domains", multiple=True, shell_complete=completers.complete_domain,
+              help="Keep cookies of this domain (repeatable).")
 @click.option("-o", "--output", type=click.Path(dir_okay=False), help="Cookies file [default: download.cookies].")
 @click.option("--push", "pushes", multiple=True, metavar="HOST:PATH",
+              shell_complete=completers.complete_push,
               help="Also copy the file here (repeatable) [default: cookies.push].")
 @click.option("--no-push", is_flag=True, help="Do not copy to cookies.push destinations.")
 @global_options
@@ -530,7 +562,8 @@ def config(init):
 
 @admin.command("setup-library", context_settings=CONTEXT, no_args_is_help=True)
 @click.option("--apply", is_flag=True, help="Run the commands (with sudo, over ssh if remote).")
-@click.argument("names", nargs=-1, required=True, metavar="LIBRARY...")
+@click.argument("names", nargs=-1, required=True, metavar="LIBRARY...",
+                shell_complete=completers.complete_shared_library)
 @global_options
 def setup_library(names, apply):
     """Share library directories with their configured group.

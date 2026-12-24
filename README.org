@@ -41,6 +41,11 @@ mytube completions -s bash         # print the code
 An existing file is only overwritten with ~-f/--force~.  To process a
 file that is itself called ~completions~, give it as ~./completions~.
 
+Besides commands and options, this completes libraries, hosts, pipelines
+and cookie destinations from the config (~--config~ is heeded), kinds,
+~-O~ step options, subtitle languages, browsers and Firefox or Waterfox
+profiles.
+
 * Libraries and hosts
 
 Each library has a ~path~ on a ~host~.  mytube compares its own hostname
