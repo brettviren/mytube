@@ -30,6 +30,17 @@ Waterfox profiles (~~/.waterfox/<hash>.<name>~) are found by their
 Without ~--profile~ the profile with the most recently written cookies is
 used.  Set ~[cookies] browser~ and ~profile~ to make these the default.
 
+** Shell completion
+
+#+begin_src shell
+mytube completions -i              # install for the current shell (bash or fish)
+mytube completions -s zsh -o ~/.zfunc/_mytube   # then: fpath+=~/.zfunc before compinit in ~/.zshrc
+mytube completions -s bash         # print the code
+#+end_src
+
+An existing file is only overwritten with ~-f/--force~.  To process a
+file that is itself called ~completions~, give it as ~./completions~.
+
 * Libraries and hosts
 
 Each library has a ~path~ on a ~host~.  mytube compares its own hostname

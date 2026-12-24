@@ -19,6 +19,7 @@ import click
 
 from . import actions, admin as admin_mod, pipeline as pipeline_mod, plan as plan_mod, remote
 from .actions import Context, describe
+from .completions import add_completions
 from .config import EXAMPLE, Config, default_path, redact
 from .media import collect
 from .transfer import is_local_host
@@ -187,6 +188,9 @@ def cli(cctx):
     --dry-run to see what was guessed.
     """
     cctx.ensure_object(State)
+
+
+add_completions(cli, "mytube")
 
 
 @cli.command(context_settings=CONTEXT, no_args_is_help=True)
